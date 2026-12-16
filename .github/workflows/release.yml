@@ -1,0 +1,76 @@
+# Publica uma versão do AgentOps quando uma tag v* chega ao GitHub (ex.: `npm version minor` + `git push --follow-tags`).
+# Gera o instalador do Windows e publica uma release só com o .exe, o .blockmap e o latest.yml,
+# que é o que o app instalado lê para se atualizar sozinho. A release nasce como rascunho e só é
+# publicada depois de conferir os três arquivos.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Tag e versão do package.json batem
+        shell: bash
+        run: |
+          versao="v$(node -p "require('./package.json').version")"
+          if [ "$versao" != "$GITHUB_REF_NAME" ]; then
+            echo "A tag $GITHUB_REF_NAME não bate com a versão $versao do package.json. Use npm version para criar a tag."
+            exit 1
+          fi
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+      # O electron-builder tem dois publicadores; sem release, cada um cria a sua e os arquivos se
+      # dividem entre duas releases. Com o rascunho já criado, os dois enviam para ele.
+      - name: Cria a release como rascunho
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          existe="$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | .id")"
+          if [ -n "$existe" ]; then
+            echo "Já existe release para $GITHUB_REF_NAME (id $existe): os arquivos vão para ela."
+          else
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "${GITHUB_REF_NAME#v}" --notes ""
+          fi
+
+      - name: Gera o instalador e envia para o rascunho
+        run: npm run release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Só publica com os três arquivos: o app instalado lê o latest.yml da última release para se atualizar.
+      - name: Confere os arquivos e publica
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ids="$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | .id")"
+          if [ "$(echo "$ids" | wc -w)" -ne 1 ]; then
+            echo "Esperava uma release para $GITHUB_REF_NAME e achei: $ids"
+            exit 1
+          fi
+          versao="${GITHUB_REF_NAME#v}"
+          arquivos="$(gh api "repos/$GITHUB_REPOSITORY/releases/$ids/assets" --jq '.[].name')"
+          for f in "AgentOps-Setup-$versao.exe" "AgentOps-Setup-$versao.exe.blockmap" latest.yml; do
+            if ! echo "$arquivos" | grep -qxF "$f"; then
+              echo "Falta $f na release. Arquivos: $arquivos"
+              exit 1
+            fi
+          done
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$ids" -F draft=false -f make_latest=true --jq '.html_url'

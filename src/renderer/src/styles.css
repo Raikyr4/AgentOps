@@ -1,0 +1,149 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/inter';
+
+/*
+ * Tema por tokens (CLAUDE.md: canvas, sidebar, surface, text, textMuted, border, accent, success, warning, danger).
+ */
+:root {
+  --frame: #0d0d0d;
+  --canvas: #1a1a1a;
+  --sidebar: #141414;
+  --surface: #212121;
+  --surface-raised: #242424;
+  --surface-hover: #2a2a2a;
+  --text: #ffffff;
+  --text-secondary: #dcdcdc;
+  --text-muted: #979797;
+  --text-dim: #6a6a6a;
+  --text-faint: rgb(255 255 255 / 0.52);
+  --border: rgb(255 255 255 / 0.035);
+  --border-strong: rgb(255 255 255 / 0.08);
+  --border-grouped: #333335;
+  --accent: #7c4dff; /* roxo da marca (#8855fd), um tom mais fechado para o texto branco passar de 4.5:1 */
+  --accent-hover: #8855fd;
+  --accent-text: #a585ff;
+  --accent-fg: #ffffff;
+  --chat: #f08a24;
+  --chat-fg: #141414;
+  --light: #f0f0f0;
+  --light-fg: #141414;
+  --success: #31cf76;
+  --warning: #ff9412;
+  --danger: #fd2f3b;
+  --danger-text: #ff6069;
+
+  --titlebar: 38px;
+  --titlebar-controls: 0px;
+}
+/* No Windows/Linux os botões da janela ficam sobre a barra de título, à direita. */
+.os-win, .os-linux { --titlebar-controls: 138px; }
+
+@theme inline {
+  --color-frame: var(--frame);
+  --color-canvas: var(--canvas);
+  --color-sidebar: var(--sidebar);
+  --color-surface: var(--surface);
+  --color-surface-raised: var(--surface-raised);
+  --color-surface-hover: var(--surface-hover);
+  --color-text: var(--text);
+  --color-text-secondary: var(--text-secondary);
+  --color-text-muted: var(--text-muted);
+  --color-text-dim: var(--text-dim);
+  --color-text-faint: var(--text-faint);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-border-grouped: var(--border-grouped);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-text: var(--accent-text);
+  --color-accent-fg: var(--accent-fg);
+  --color-chat: var(--chat);
+  --color-chat-fg: var(--chat-fg);
+  --color-light: var(--light);
+  --color-light-fg: var(--light-fg);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+  --color-danger-text: var(--danger-text);
+
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-card: 14px;
+  --radius-grouped: 16px;
+  --radius-xl: 20px;
+  --radius-bubble: 22px;
+
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 13px;
+  --text-sm--line-height: 18px;
+  --text-md: 14px;
+  --text-md--line-height: 20px;
+  --text-lg: 16px;
+  --text-lg--line-height: 22px;
+  --text-xl: 18px;
+  --text-xl--line-height: 24px;
+
+  --font-sans: 'Inter Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, 'SF Mono', 'Cascadia Code', Menlo, Consolas, monospace;
+}
+
+html, body, #root { height: 100%; }
+body {
+  margin: 0;
+  background: var(--frame);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 20px;
+  font-feature-settings: 'cv11', 'ss01';
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  overflow: hidden;
+}
+input, textarea, .selectable, .md { user-select: text; }
+/* Tudo que responde a clique mostra a mãozinha. */
+button, a[href], summary, select, label[for], [role='button'], [role='switch'], [role='tab'], [role='option'],
+[role='menuitem'], [role='menuitemcheckbox'], [role='menuitemradio'], input[type='checkbox'], input[type='radio'] { cursor: pointer; }
+button:disabled, [aria-disabled='true'], [data-disabled] { cursor: default; }
+[draggable='true'] { cursor: grab; }
+[draggable='true']:active { cursor: grabbing; }
+* { scrollbar-width: thin; scrollbar-color: rgb(255 255 255 / 0.12) transparent; }
+::selection { background: rgb(0 124 247 / 0.4); }
+
+.drag { -webkit-app-region: drag; }
+.no-drag, .drag button, .drag input, .drag [role='button'] { -webkit-app-region: no-drag; }
+
+/* Markdown das respostas */
+.md { font-size: 14px; line-height: 22px; overflow-wrap: anywhere; }
+.md > * + * { margin-top: 8px; }
+.md h1, .md h2, .md h3, .md h4 { font-weight: 600; margin-top: 14px; }
+.md h1 { font-size: 18px; } .md h2 { font-size: 16px; } .md h3, .md h4 { font-size: 14px; }
+.md strong { font-weight: 600; }
+.md ul { list-style: disc; padding-left: 20px; }
+.md ol { list-style: decimal; padding-left: 20px; }
+.md li + li { margin-top: 2px; }
+.md li::marker { color: var(--text-muted); }
+.md a { color: var(--accent-text); }
+.md a:hover { text-decoration: underline; }
+.md a.md-path code { color: var(--accent-text); cursor: pointer; }
+.md a.md-path:hover code { text-decoration: underline; }
+.md code { font-family: var(--font-mono); font-size: 12.5px; background: rgb(255 255 255 / 0.06); border: 1px solid var(--border-strong); border-radius: 4px; padding: 0 4px; }
+.md pre { background: var(--frame); border: 1px solid var(--border-strong); border-radius: 12px; padding: 10px 12px; overflow-x: auto; }
+.md pre code { background: none; border: 0; padding: 0; font-size: 12.5px; line-height: 19px; }
+.md blockquote { border-left: 2px solid var(--border-grouped); padding-left: 10px; color: var(--text-secondary); }
+.md table { border-collapse: collapse; font-size: 13px; width: 100%; }
+.md th { color: #a1a1a1; font-weight: 500; text-align: left; }
+.md th, .md td { border-bottom: 1px solid #303030; padding: 6px 10px; }
+.md hr { border-color: var(--border-strong); }
+
+@keyframes pulse-soft { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+.pulse { animation: pulse-soft 1.4s ease-in-out infinite; }
+@keyframes fade-up { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.fade-up { animation: fade-up 0.18s ease-out; }
+
+/* Radix: menus e diálogos */
+@keyframes pop-in { from { opacity: 0; transform: scale(0.97); } to { opacity: 1; transform: none; } }
+.pop { animation: pop-in 0.12s ease-out; transform-origin: var(--radix-dropdown-menu-content-transform-origin, var(--radix-popover-content-transform-origin, center)); }

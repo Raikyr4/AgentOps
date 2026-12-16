@@ -1,0 +1,109 @@
+{
+  "name": "agentops",
+  "version": "0.12.0",
+  "private": true,
+  "type": "module",
+  "description": "App desktop para times trabalharem com agentes de IA versionados no Git.",
+  "license": "MIT",
+  "homepage": "https://github.com/Raikyr4/AgentOps#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Raikyr4/AgentOps.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Raikyr4/AgentOps/issues"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "start": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test test/*.test.ts",
+    "try": "node scripts/try-engine.ts",
+    "accounts": "node scripts/accounts.ts",
+    "dist": "electron-vite build && electron-builder",
+    "dist:dir": "electron-vite build && electron-builder --dir",
+    "release": "electron-vite build && electron-builder --win --publish always"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "^5.3.1",
+    "@norbert_bodziony/bloub": "^0.7.0",
+    "@solidjs/web": "^2.0.5",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "electron-updater": "^6.8.11",
+    "lucide-react": "^1.88.0",
+    "radix-ui": "^1.8.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "solid-js": "^2.0.5",
+    "tailwind-merge": "^3.7.3",
+    "yaml": "^2.9.1"
+  },
+  "main": "out/main/index.js",
+  "build": {
+    "appId": "dev.agentops.app",
+    "productName": "AgentOps",
+    "directories": {
+      "output": "dist",
+      "buildResources": "resources"
+    },
+    "files": [
+      "out/**",
+      "resources/**",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "resources/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "AgentOps"
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "icon": "resources/icon.png",
+      "category": "public.app-category.developer-tools"
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "icon": "resources/icon.png",
+      "category": "Development"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "Raikyr4",
+      "repo": "AgentOps",
+      "releaseType": "release"
+    }
+  },
+  "author": "Raiky Novaes"
+}

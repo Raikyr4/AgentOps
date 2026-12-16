@@ -1,0 +1,6 @@
+{"type":"system","subtype":"init","session_id":"sess-claude-1","model":"claude-opus-5-5"}
+{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Olá, "}}}
+{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Ana."}}}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Olá, Ana."},{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"README.md"}}]}}
+not json, should be ignored
+{"type":"result","subtype":"success","is_error":false,"result":"Olá, Ana.","session_id":"sess-claude-1","usage":{"input_tokens":120,"output_tokens":8}}

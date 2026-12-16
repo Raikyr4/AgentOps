@@ -1,0 +1,84 @@
+# Changelog
+
+## Não publicado
+
+- Contas: o "+ Conta" abre o formulário com um nome livre já preenchido (dá para trocar) e a opção de usar uma pasta de login que já existe. O botão "avançado" saiu.
+- Contas: "Renomear" no menu de cada conta. Só o nome muda: a pasta de login continua a mesma, e a conta padrão e os chats que usavam a conta passam para o nome novo.
+- Licença MIT no arquivo `LICENSE`.
+
+## 0.12.0
+
+- O app passa a se chamar AgentOps, com logo nova: o A desenhado como fluxo (um nó distribui o trabalho para dois agentes; a travessa é o passo).
+- Dados locais em `~/.agentops` e `%APPDATA%\AgentOps`; nos projetos, agentes, skills e workflows ficam em `.agentops/`. O instalador é `AgentOps-Setup-*.exe`.
+- Guia do AgentOps em PDF (`docs/guia-do-agentops.pdf`), gerado do tour por `node scripts/gerar-guia.mjs`.
+
+## 0.11.1
+
+- Uso: os anéis passam a usar o uso que o próprio Claude Code informa a cada resposta, em tempo real e sem consulta a mais ao servidor.
+  A releitura a cada minuto da 0.11.0 foi retirada: ela levava o servidor a recusar as consultas ("Não deu para ler o uso agora").
+- Uso: a última leitura boa fica guardada; ao abrir o app, ou com a consulta falhando, o anel mostra essa leitura e de quando ela é.
+  Janela que renovou desde então volta a zero. Sem nenhuma leitura, o quadro diz quando o app tenta de novo.
+- Trilho: Agentes, Skills, Workflows e Agenda vêm primeiro; Projetos (as conversas) fica abaixo da Agenda, e o app abre em Agentes.
+
+## 0.11.0
+
+- Agentes: escolha dos ambientes de cliente cujos logs o agente recebe; sem erro neles, o agente é avisado e não recebe os dos outros.
+- Integração com o SonarQube, em desenvolvimento (só leitura, token no cofre): aba Qualidade com quality gate, notas, apontamentos, hotspots e arquivos sem teste.
+  Ainda não foi testada com um servidor SonarQube real, só com um servidor simulado e dados fictícios; pode ter falhas e vai ser melhorada.
+- Risco combinado: arquivos que aparecem nos erros do Kibana cruzados com os bugs, vulnerabilidades e a cobertura do Sonar.
+- Agentes com `sonar:` recebem a análise do projeto ligado à pasta; novo modelo "Guardião da qualidade".
+- Logs: filtro da coleta (ambientes fora ou só alguns, e uma consulta como na barra do Kibana), aplicado no próprio Elasticsearch: o que não passa nem é baixado.
+  "Medir com o filtro" mostra quantos erros a coleta deixa de baixar.
+- Logs: a coleta roda numa thread à parte e não trava mais a janela.
+- Uso: a conta que acabou de responder é relida em até 1 minuto (antes, a janela de 5 horas podia ficar parada em 100%). Retirado na 0.11.1.
+
+## 0.10.2
+
+- Logs: se uma fonte cair (tempo esgotado na VPN, conexão reiniciada), a outra continua; erros de conexão passageiros são tentados de novo até 4 vezes, e o andamento de uma coleta encerrada some da tela.
+- Ambientes: avatares coloridos pela situação (em dia, deploy dividido, homologação, sem logs), versão da linha mais nova em destaque, contagem de erros com cor por intensidade e pontos coloridos nos filtros.
+
+## 0.10.1
+
+- Logs: a coleta grava cerca de 4 vezes mais rápido e a tela não trava durante a coleta (o andamento não relê os painéis, e cada aba lê só o que mostra).
+- Radar: com a coleta parada, analisa até a última hora coletada e avisa; mostra quanto histórico falta e quais detectores já rodam.
+- Gráfico por hora marca as horas sem coleta, que não são zero erros.
+- Cores nos cartões, no gráfico e nos contadores da lista de erros.
+- Menu Quem responde: a marca fica no agente que responde de fato, e o menu cresce antes de rolar.
+
+## 0.10.0
+
+- Criação do repositório da equipe do zero na tela inicial, já com as pastas de agentes, skills e workflows.
+- Skill nova começa com um esqueleto: quando usar, procedimento, regras e resultado esperado.
+- Menu de cada agente na lista com Configurar e Apagar.
+
+## 0.9.1
+
+- Código aberto sob a licença MIT, com README, guia de contribuição e política de segurança.
+- Tela de Ajuda com primeiros passos, dúvidas frequentes e histórico de versões.
+- Lista de tarefas do agente no chat, com a ação em andamento.
+
+## 0.9.0
+
+- Escolha da conta por conversa e indicação da conta em uso.
+- Seleção de skills avulsas pelo menu `/` no chat.
+- Prévia de imagens e suporte a anexos ao iniciar uma sessão.
+- Painel lateral com informações da conversa do projeto.
+
+## 0.8.2
+
+- Indicadores de uso por conta, ícone atualizado e menu de agentes maior.
+
+## 0.8.1
+
+- Acesso direto às contas e aviso do nível de permissão nos chats.
+
+## 0.8.0
+
+- Anexos no chat e links clicáveis para arquivos.
+- Nível de permissão definido por máquina.
+
+## 0.7.0
+
+- Modo Planejar para propor workflows.
+- Perguntas que pausam o workflow até a resposta do usuário.
+- Pedidos de aprovação de comandos direto no chat.

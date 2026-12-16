@@ -1,0 +1,511 @@
+// Banco local dos logs (logs.db, separado do banco do app): assinaturas, contagem por hora,
+// amostras mascaradas e achados dos detectores. O texto de cada ocorrência não fica guardado,
+// só até N amostras por assinatura e dia.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
+import type { CollectRun, Finding, FindingStatus, Frame, Occurrence, Sample, Signature, SignatureSummary, StoredFinding, StoredSignature } from './types.ts';
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS assinaturas (
+  id TEXT PRIMARY KEY,
+  fonte TEXT NOT NULL,
+  tipo TEXT NOT NULL,
+  tipo_raiz TEXT NOT NULL,
+  base TEXT NOT NULL,
+  chave TEXT NOT NULL,
+  frames TEXT NOT NULL,
+  mensagem_norm TEXT NOT NULL,
+  primeira_vez TEXT NOT NULL,
+  ultima_vez TEXT NOT NULL,
+  total INTEGER NOT NULL DEFAULT 0
+);
+-- contagem por hora: base de todos os detectores e telas
+CREATE TABLE IF NOT EXISTS contagens (
+  assinatura TEXT NOT NULL,
+  hora TEXT NOT NULL,          -- AAAA-MM-DDTHH (UTC)
+  ambiente TEXT NOT NULL,
+  tenant TEXT NOT NULL,
+  versao TEXT NOT NULL,
+  host TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  PRIMARY KEY (assinatura, hora, ambiente, tenant, versao, host)
+);
+CREATE INDEX IF NOT EXISTS ix_contagens_hora ON contagens(hora);
+CREATE INDEX IF NOT EXISTS ix_contagens_ambiente ON contagens(ambiente, hora);
+CREATE TABLE IF NOT EXISTS amostras (
+  doc_id TEXT PRIMARY KEY,
+  assinatura TEXT NOT NULL,
+  ts TEXT NOT NULL,
+  ambiente TEXT NOT NULL,
+  tenant TEXT NOT NULL,
+  versao TEXT NOT NULL,
+  host TEXT NOT NULL,
+  processo TEXT NOT NULL,
+  mensagem TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_amostras_assinatura ON amostras(assinatura, ts);
+-- ids já contados: permite reler janelas (atraso de ingestão) sem contar duas vezes
+CREATE TABLE IF NOT EXISTS docs_vistos (doc_id TEXT PRIMARY KEY, ts TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS ix_docs_vistos_ts ON docs_vistos(ts);
+CREATE TABLE IF NOT EXISTS ruido (hora TEXT NOT NULL, regra TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (hora, regra));
+CREATE TABLE IF NOT EXISTS cursores (
+  fonte TEXT PRIMARY KEY,
+  inicio TEXT NOT NULL,        -- começo do histórico coletado
+  ate TEXT NOT NULL            -- tudo antes disso já foi coletado
+);
+CREATE TABLE IF NOT EXISTS achados (
+  chave TEXT PRIMARY KEY,
+  detector TEXT NOT NULL,
+  assinatura TEXT,
+  ambiente TEXT,
+  pontuacao REAL NOT NULL,
+  titulo TEXT NOT NULL,
+  detalhe TEXT NOT NULL,
+  criado_em TEXT NOT NULL,
+  atualizado_em TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'novo'
+);
+CREATE TABLE IF NOT EXISTS coletas (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  inicio TEXT NOT NULL,
+  fim TEXT,
+  documentos INTEGER,
+  suprimidos INTEGER,
+  novas INTEGER,
+  erro TEXT
+);
+`;
+
+export const hourOf = (iso: string) => iso.slice(0, 13);
+
+export interface CountRow {
+  assinatura: string;
+  hora: string;
+  ambiente: string;
+  tenant: string;
+  versao: string;
+  host: string;
+  n: number;
+}
+
+const toFinding = (r: Record<string, unknown>): StoredFinding => ({
+  chave: String(r.chave),
+  detector: r.detector as StoredFinding['detector'],
+  ...(r.assinatura ? { assinatura: String(r.assinatura) } : {}),
+  ...(r.ambiente ? { ambiente: String(r.ambiente) } : {}),
+  pontuacao: Number(r.pontuacao),
+  titulo: String(r.titulo),
+  detalhe: JSON.parse(String(r.detalhe)) as Record<string, unknown>,
+  criadoEm: String(r.criado_em),
+  atualizadoEm: String(r.atualizado_em),
+  status: r.status as FindingStatus,
+});
+
+const toSummary = (r: Record<string, unknown>): SignatureSummary => ({
+  id: String(r.id),
+  fonte: String(r.fonte),
+  tipo: String(r.tipo),
+  frames: JSON.parse(String(r.frames)) as Frame[],
+  mensagem: String(r.mensagem),
+  base: r.base as 'stack' | 'mensagem',
+  n: Number(r.n),
+  ambientes: Number(r.ambientes ?? 0),
+  tenants: Number(r.tenants ?? 0),
+  hosts: Number(r.hosts ?? 0),
+  primeiraVez: String(r.primeiraVez),
+  ultimaHora: String(r.ultima ?? ''),
+});
+
+export class LogStore {
+  db: DatabaseSync;
+  /** Comandos já compilados: a ingestão roda os mesmos milhares de vezes. */
+  private cache = new Map<string, StatementSync>();
+  private st(sql: string): StatementSync {
+    let s = this.cache.get(sql);
+    if (!s) { s = this.db.prepare(sql); this.cache.set(sql, s); }
+    return s;
+  }
+
+  constructor(arquivo: string) {
+    if (arquivo !== ':memory:') fs.mkdirSync(path.dirname(arquivo), { recursive: true });
+    this.db = new DatabaseSync(arquivo);
+    this.db.exec('PRAGMA journal_mode = WAL;');
+    // a coleta grava numa thread à parte com outra conexão: quem chega no meio espera em vez de falhar
+    this.db.exec('PRAGMA busy_timeout = 15000;');
+    this.db.exec(SCHEMA);
+  }
+
+  close() {
+    this.db.close();
+  }
+
+  transaction<T>(fn: () => T): T {
+    this.db.exec('BEGIN');
+    try {
+      const r = fn();
+      this.db.exec('COMMIT');
+      return r;
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+  }
+
+  // ---------- cursores ----------
+  cursor(fonte: string): { inicio: string; ate: string } | undefined {
+    return this.db.prepare('SELECT inicio, ate FROM cursores WHERE fonte = ?').get(fonte) as { inicio: string; ate: string } | undefined;
+  }
+
+  advanceCursor(fonte: string, inicio: string, ate: string) {
+    this.db.prepare(`INSERT INTO cursores(fonte, inicio, ate) VALUES (?, ?, ?)
+      ON CONFLICT(fonte) DO UPDATE SET ate = excluded.ate`).run(fonte, inicio, ate);
+  }
+
+  private cursors(fontes?: string[]) {
+    const rows = this.db.prepare('SELECT fonte, inicio, ate FROM cursores').all() as { fonte: string; inicio: string; ate: string }[];
+    return fontes ? rows.filter((r) => fontes.includes(r.fonte)) : rows;
+  }
+
+  /** Começo do histórico contínuo comum às fontes (o mais recente dos inícios). */
+  historyStart(fontes?: string[]): string | null {
+    const rows = this.cursors(fontes);
+    return rows.length ? rows.map((r) => r.inicio).sort().at(-1)! : null;
+  }
+
+  /** Até onde todas as fontes já foram coletadas (o cursor mais atrasado). */
+  historyEnd(fontes?: string[]): string | null {
+    const rows = this.cursors(fontes);
+    return rows.length ? rows.map((r) => r.ate).sort()[0]! : null;
+  }
+
+  /** Esquece uma fonte removida (as assinaturas e contagens dela também). */
+  dropSource(fonte: string) {
+    this.transaction(() => {
+      const ids = (this.db.prepare('SELECT id FROM assinaturas WHERE fonte = ?').all(fonte) as { id: string }[]).map((r) => r.id);
+      const del = (sql: string) => { const st = this.db.prepare(sql); for (const id of ids) st.run(id); };
+      del('DELETE FROM contagens WHERE assinatura = ?');
+      del('DELETE FROM amostras WHERE assinatura = ?');
+      del('DELETE FROM achados WHERE assinatura = ?');
+      this.db.prepare('DELETE FROM assinaturas WHERE fonte = ?').run(fonte);
+      this.db.prepare('DELETE FROM cursores WHERE fonte = ?').run(fonte);
+    });
+  }
+
+  /** Apaga o que for anterior à hora dada (retenção). */
+  prune(antesHora: string) {
+    this.transaction(() => {
+      this.db.prepare('DELETE FROM contagens WHERE hora < ?').run(antesHora);
+      this.db.prepare('DELETE FROM ruido WHERE hora < ?').run(antesHora);
+      this.db.prepare('DELETE FROM amostras WHERE ts < ?').run(antesHora);
+      this.db.prepare('DELETE FROM assinaturas WHERE id NOT IN (SELECT DISTINCT assinatura FROM contagens)').run();
+      this.db.prepare(`DELETE FROM achados WHERE atualizado_em < ? AND status IN ('corrigido', 'ignorado', 'visto')`).run(antesHora);
+      this.db.prepare('DELETE FROM coletas WHERE id NOT IN (SELECT id FROM coletas ORDER BY id DESC LIMIT 50)').run();
+    });
+  }
+
+  // ---------- ingestão ----------
+  addOccurrence(o: Occurrence, a: Signature, amostra: string | null) {
+    this.st(`INSERT INTO assinaturas(id, fonte, tipo, tipo_raiz, base, chave, frames, mensagem_norm, primeira_vez, ultima_vez, total)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+      ON CONFLICT(id) DO UPDATE SET
+        total = total + 1,
+        primeira_vez = MIN(primeira_vez, excluded.primeira_vez),
+        ultima_vez = MAX(ultima_vez, excluded.ultima_vez)`)
+      .run(a.id, a.fonte, a.tipo, a.tipoRaiz, a.base, a.chave, JSON.stringify(a.frames), a.mensagemNormalizada, o.ts, o.ts);
+    this.st(`INSERT INTO contagens(assinatura, hora, ambiente, tenant, versao, host, n) VALUES (?, ?, ?, ?, ?, ?, 1)
+      ON CONFLICT DO UPDATE SET n = n + 1`)
+      .run(a.id, hourOf(o.ts), o.ambiente, o.tenant, o.versao, o.host);
+    if (amostra != null) {
+      this.st(`INSERT OR IGNORE INTO amostras(doc_id, assinatura, ts, ambiente, tenant, versao, host, processo, mensagem)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(o.docId, a.id, o.ts, o.ambiente, o.tenant, o.versao, o.host, o.processo, amostra);
+    }
+  }
+
+  /** Marca o documento como contado. False se ele já tinha sido contado. */
+  markSeen(docId: string, ts: string): boolean {
+    return this.st('INSERT OR IGNORE INTO docs_vistos(doc_id, ts) VALUES (?, ?)').run(docId, ts).changes > 0;
+  }
+
+  forgetSeen(antesDe: string) {
+    this.db.prepare('DELETE FROM docs_vistos WHERE ts < ?').run(antesDe);
+  }
+
+  samplesOnDay(assinatura: string, dia: string): number {
+    const r = this.st('SELECT COUNT(*) AS n FROM amostras WHERE assinatura = ? AND ts >= ? AND ts < ?')
+      .get(assinatura, `${dia}T00`, `${dia}T99`) as { n: number };
+    return r.n;
+  }
+
+  addNoise(hora: string, regra: string) {
+    this.st('INSERT INTO ruido(hora, regra, n) VALUES (?, ?, 1) ON CONFLICT DO UPDATE SET n = n + 1').run(hora, regra);
+  }
+
+  /** A assinatura já existe? (sem ler e montar a linha inteira) */
+  hasSignature(id: string): boolean {
+    return !!this.st('SELECT 1 FROM assinaturas WHERE id = ?').get(id);
+  }
+
+  // ---------- consultas dos detectores ----------
+  countsSince(horaInicio: string, horaFim = '9999'): CountRow[] {
+    return this.db.prepare('SELECT * FROM contagens WHERE hora >= ? AND hora < ?').all(horaInicio, horaFim) as unknown as CountRow[];
+  }
+
+  signature(id: string): StoredSignature | undefined {
+    const r = this.db.prepare('SELECT * FROM assinaturas WHERE id = ?').get(id) as Record<string, string | number> | undefined;
+    if (!r) return undefined;
+    return {
+      id: String(r.id), fonte: String(r.fonte), tipo: String(r.tipo), tipoRaiz: String(r.tipo_raiz), base: r.base as 'stack' | 'mensagem',
+      chave: String(r.chave), frames: JSON.parse(String(r.frames)) as Frame[], mensagemNormalizada: String(r.mensagem_norm),
+      primeiraVez: String(r.primeira_vez), ultimaVez: String(r.ultima_vez), total: Number(r.total),
+    };
+  }
+
+  /** Primeira hora em que a assinatura apareceu em cada ambiente. */
+  firstHourByEnvironment(assinatura: string): Map<string, string> {
+    const rows = this.db.prepare('SELECT ambiente, MIN(hora) AS h FROM contagens WHERE assinatura = ? GROUP BY ambiente').all(assinatura) as { ambiente: string; h: string }[];
+    return new Map(rows.map((r) => [r.ambiente, r.h]));
+  }
+
+  /** Primeira hora em que cada versão apareceu em cada ambiente (estimativa de quando entrou). Chave: ambiente minúsculo|versão sem +build. */
+  firstHourByVersion(): Map<string, string> {
+    const rows = this.db.prepare(`SELECT ambiente, versao, MIN(hora) AS h FROM contagens WHERE versao <> 'N/A' GROUP BY ambiente, versao`).all() as { ambiente: string; versao: string; h: string }[];
+    const out = new Map<string, string>();
+    for (const r of rows) {
+      const k = `${r.ambiente.toLowerCase()}|${r.versao.split('+')[0]}`;
+      const atual = out.get(k);
+      if (!atual || r.h < atual) out.set(k, r.h);
+    }
+    return out;
+  }
+
+  /** Primeira hora com erro de cada ambiente (minúsculo). */
+  firstHourByEnvironmentAll(): Map<string, string> {
+    const rows = this.db.prepare('SELECT ambiente, MIN(hora) AS h FROM contagens GROUP BY ambiente').all() as { ambiente: string; h: string }[];
+    return new Map(rows.map((r) => [r.ambiente.toLowerCase(), r.h]));
+  }
+
+  /** Versão que o ambiente rodava antes da atual: a outra versão vista por último nos erros dele. */
+  previousVersion(ambiente: string, atual: string): string | null {
+    const rows = this.db.prepare(`SELECT versao, MAX(hora) AS h FROM contagens WHERE ambiente = ? AND versao <> 'N/A' GROUP BY versao`)
+      .all(ambiente) as { versao: string; h: string }[];
+    let melhor: { v: string; h: string } | null = null;
+    for (const r of rows) {
+      const v = r.versao.split('+')[0]!;
+      if (v === atual.split('+')[0]) continue;
+      if (!melhor || r.h > melhor.h) melhor = { v, h: r.h };
+    }
+    return melhor ? melhor.v : null;
+  }
+
+  // ---------- telas ----------
+  samples(assinatura: string, limite = 3, ambientes?: string[]): Sample[] {
+    const f = inAmbientes(ambientes, 'ambiente');
+    return (this.db.prepare(`SELECT * FROM amostras WHERE assinatura = ? ${f ? `AND ${f.sql}` : ''} ORDER BY ts DESC LIMIT ?`)
+      .all(assinatura, ...(f?.args ?? []), limite) as Record<string, string>[])
+      .map((r) => ({ docId: r.doc_id!, ts: r.ts!, ambiente: r.ambiente!, tenant: r.tenant!, versao: r.versao!, host: r.host!, processo: r.processo!, mensagem: r.mensagem! }));
+  }
+
+  noiseSince(horaInicio: string) {
+    return this.db.prepare('SELECT regra, SUM(n) AS n FROM ruido WHERE hora >= ? GROUP BY regra ORDER BY n DESC').all(horaInicio) as { regra: string; n: number }[];
+  }
+
+  /** Ocorrências por hora (de uma assinatura, de um ambiente ou de tudo) desde a hora dada. */
+  hourly(desdeHora: string, filtro: SignatureFilter & { assinatura?: string } = {}) {
+    const f = filterSql(desdeHora, filtro);
+    if (filtro.assinatura) { f.where.push('c.assinatura = ?'); f.args.push(filtro.assinatura); }
+    return this.db.prepare(`SELECT c.hora AS hora, SUM(c.n) AS n FROM contagens c ${f.join} WHERE ${f.where.join(' AND ')} GROUP BY c.hora ORDER BY c.hora`)
+      .all(...f.args) as { hora: string; n: number }[];
+  }
+
+  /** Totais da janela com o filtro: ocorrências, tipos de erro e ambientes. */
+  totalsSince(desdeHora: string, filtro: SignatureFilter = {}) {
+    const f = filterSql(desdeHora, filtro);
+    const r = this.db.prepare(`SELECT COALESCE(SUM(c.n), 0) AS n, COUNT(DISTINCT c.assinatura) AS assinaturas, COUNT(DISTINCT c.ambiente) AS ambientes
+      FROM contagens c ${f.join} WHERE ${f.where.join(' AND ')}`).get(...f.args) as { n: number; assinaturas: number; ambientes: number };
+    return { n: Number(r.n), assinaturas: Number(r.assinaturas), ambientes: Number(r.ambientes) };
+  }
+
+  /** Valores de um campo na janela, do mais frequente (para os filtros da tela). */
+  valuesSince(desdeHora: string, campo: 'ambiente' | 'versao' | 'tenant' | 'host', limite = 300) {
+    return (this.db.prepare(`SELECT ${campo} AS chave, SUM(n) AS n FROM contagens WHERE hora >= ? AND ${campo} <> 'N/A' GROUP BY ${campo} ORDER BY n DESC LIMIT ?`)
+      .all(desdeHora, limite) as { chave: string; n: number }[]).map((x) => ({ chave: String(x.chave), n: Number(x.n) }));
+  }
+
+  /** Ocorrências por fonte na janela. */
+  sourcesSince(desdeHora: string) {
+    return (this.db.prepare(`SELECT a.fonte AS chave, SUM(c.n) AS n FROM contagens c JOIN assinaturas a ON a.id = c.assinatura WHERE c.hora >= ? GROUP BY a.fonte`)
+      .all(desdeHora) as { chave: string; n: number }[]).map((x) => ({ chave: String(x.chave), n: Number(x.n) }));
+  }
+
+  /** Distribuição de uma assinatura por ambiente, versão, tenant ou servidor. */
+  distribution(assinatura: string, campo: 'ambiente' | 'versao' | 'tenant' | 'host', desdeHora: string, limite = 20, ambientes?: string[]) {
+    const f = inAmbientes(ambientes, 'ambiente');
+    return this.db.prepare(`SELECT ${campo} AS chave, SUM(n) AS n, MIN(hora) AS primeira, MAX(hora) AS ultima FROM contagens
+      WHERE assinatura = ? AND hora >= ? ${f ? `AND ${f.sql}` : ''} GROUP BY ${campo} ORDER BY n DESC LIMIT ?`)
+      .all(assinatura, desdeHora, ...(f?.args ?? []), limite) as { chave: string; n: number; primeira: string; ultima: string }[];
+  }
+
+  /** Assinaturas com ocorrências desde a hora dada, com os totais da janela. */
+  signaturesSince(desdeHora: string, limite = 200, filtro: string | SignatureFilter = {}): SignatureSummary[] {
+    const f = filterSql(desdeHora, typeof filtro === 'string' ? { ambiente: filtro } : filtro);
+    return (this.db.prepare(`SELECT c.assinatura AS id, SUM(c.n) AS n, COUNT(DISTINCT c.ambiente) AS ambientes,
+        COUNT(DISTINCT CASE WHEN c.tenant <> 'N/A' THEN c.ambiente || '|' || c.tenant END) AS tenants,
+        COUNT(DISTINCT c.host) AS hosts, MAX(c.hora) AS ultima,
+        a.tipo_raiz AS tipo, a.frames, a.mensagem_norm AS mensagem, a.fonte, a.base, a.primeira_vez AS primeiraVez
+      FROM contagens c JOIN assinaturas a ON a.id = c.assinatura
+      WHERE ${f.where.join(' AND ')} GROUP BY c.assinatura ORDER BY n DESC LIMIT ?`)
+      .all(...f.args, limite) as Record<string, unknown>[]).map(toSummary);
+  }
+
+  /** Por ambiente: totais, fontes e as combinações de versão, servidor e tenant desde a hora dada. */
+  environmentsSince(desdeHora: string) {
+    const totais = this.db.prepare(`SELECT c.ambiente, SUM(c.n) AS n, COUNT(DISTINCT c.assinatura) AS assinaturas,
+        GROUP_CONCAT(DISTINCT a.fonte) AS fontes, MIN(c.hora) AS primeira, MAX(c.hora) AS ultima
+      FROM contagens c JOIN assinaturas a ON a.id = c.assinatura WHERE c.hora >= ? GROUP BY c.ambiente`).all(desdeHora) as
+      { ambiente: string; n: number; assinaturas: number; fontes: string; primeira: string; ultima: string }[];
+    const versoes = this.db.prepare(`SELECT ambiente, versao, SUM(n) AS n, MIN(hora) AS primeira, MAX(hora) AS ultima FROM contagens
+      WHERE hora >= ? GROUP BY ambiente, versao`).all(desdeHora) as { ambiente: string; versao: string; n: number; primeira: string; ultima: string }[];
+    const hosts = this.db.prepare(`SELECT ambiente, host, versao, SUM(n) AS n, MAX(hora) AS ultima FROM contagens
+      WHERE hora >= ? GROUP BY ambiente, host, versao`).all(desdeHora) as { ambiente: string; host: string; versao: string; n: number; ultima: string }[];
+    const tenants = this.db.prepare(`SELECT ambiente, tenant, SUM(n) AS n, MAX(hora) AS ultima FROM contagens
+      WHERE hora >= ? GROUP BY ambiente, tenant`).all(desdeHora) as { ambiente: string; tenant: string; n: number; ultima: string }[];
+    return { totais, versoes, hosts, tenants };
+  }
+
+  /** Arquivos e métodos próprios que mais aparecem nos erros: onde revisar primeiro. */
+  hotspots(desdeHora: string, limite = 12, ambientes?: string[]) {
+    const f = inAmbientes(ambientes);
+    const rows = this.db.prepare(`SELECT a.frames, SUM(c.n) AS n, COUNT(DISTINCT c.ambiente) AS ambientes
+      FROM contagens c JOIN assinaturas a ON a.id = c.assinatura WHERE c.hora >= ? AND a.base = 'stack' ${f ? `AND ${f.sql}` : ''} GROUP BY a.id`)
+      .all(desdeHora, ...(f?.args ?? [])) as { frames: string; n: number; ambientes: number }[];
+    const mapa = new Map<string, { local: string; arquivo?: string; n: number; assinaturas: number; ambientes: number }>();
+    for (const r of rows) {
+      const frames = JSON.parse(r.frames) as Frame[];
+      const vistos = new Set<string>();
+      for (const f of frames.slice(0, 3)) {
+        const local = f.arquivo ? f.arquivo.replace(/^.*?([^\\/]+[\\/][^\\/]+)$/, '$1') : f.metodo.split('.').slice(0, -1).join('.') || f.metodo;
+        if (vistos.has(local)) continue;
+        vistos.add(local);
+        const h = mapa.get(local) ?? { local, ...(f.arquivo ? { arquivo: f.arquivo } : {}), n: 0, assinaturas: 0, ambientes: 0 };
+        h.n += r.n;
+        h.assinaturas += 1;
+        h.ambientes = Math.max(h.ambientes, r.ambientes);
+        mapa.set(local, h);
+      }
+    }
+    return [...mapa.values()].sort((a, b) => b.assinaturas - a.assinaturas || b.n - a.n).slice(0, limite);
+  }
+
+  // ---------- achados ----------
+  saveFinding(a: Finding, agora: string): 'novo' | 'atualizado' {
+    const existe = this.db.prepare('SELECT 1 FROM achados WHERE chave = ?').get(a.chave);
+    this.db.prepare(`INSERT INTO achados(chave, detector, assinatura, ambiente, pontuacao, titulo, detalhe, criado_em, atualizado_em)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(chave) DO UPDATE SET pontuacao = excluded.pontuacao, titulo = excluded.titulo, detalhe = excluded.detalhe, atualizado_em = excluded.atualizado_em`)
+      .run(a.chave, a.detector, a.assinatura ?? null, a.ambiente ?? null, a.pontuacao, a.titulo, JSON.stringify(a.detalhe), agora, agora);
+    return existe ? 'atualizado' : 'novo';
+  }
+
+  /** Achados atualizados desde a data (os resolvidos só com `todos`). */
+  findings(desdeIso: string, todos = false): StoredFinding[] {
+    return (this.db.prepare(`SELECT * FROM achados WHERE atualizado_em >= ? ${todos ? '' : `AND status NOT IN ('ignorado', 'corrigido')`} ORDER BY pontuacao DESC`)
+      .all(desdeIso) as Record<string, unknown>[]).map(toFinding);
+  }
+
+  findingsOf(assinatura: string): StoredFinding[] {
+    return (this.db.prepare('SELECT * FROM achados WHERE assinatura = ? ORDER BY atualizado_em DESC').all(assinatura) as Record<string, unknown>[]).map(toFinding);
+  }
+
+  finding(chave: string): StoredFinding | undefined {
+    const r = this.db.prepare('SELECT * FROM achados WHERE chave = ?').get(chave) as Record<string, unknown> | undefined;
+    return r ? toFinding(r) : undefined;
+  }
+
+  setFindingStatus(chave: string, status: FindingStatus): boolean {
+    return this.db.prepare('UPDATE achados SET status = ? WHERE chave = ?').run(status, chave).changes > 0;
+  }
+
+  // ---------- coletas ----------
+  startRun(agora: string): number {
+    return Number(this.db.prepare('INSERT INTO coletas(inicio) VALUES (?)').run(agora).lastInsertRowid);
+  }
+
+  finishRun(id: number, agora: string, r: { documentos?: number; suprimidos?: number; novas?: number; erro?: string }) {
+    this.db.prepare('UPDATE coletas SET fim = ?, documentos = ?, suprimidos = ?, novas = ?, erro = ? WHERE id = ?')
+      .run(agora, r.documentos ?? null, r.suprimidos ?? null, r.novas ?? null, r.erro ?? null, id);
+  }
+
+  lastRun(): CollectRun | undefined {
+    const r = this.db.prepare('SELECT * FROM coletas ORDER BY id DESC LIMIT 1').get() as Record<string, unknown> | undefined;
+    if (!r) return undefined;
+    return {
+      id: Number(r.id), inicio: String(r.inicio),
+      ...(r.fim ? { fim: String(r.fim) } : {}),
+      ...(r.documentos != null ? { documentos: Number(r.documentos) } : {}),
+      ...(r.suprimidos != null ? { suprimidos: Number(r.suprimidos) } : {}),
+      ...(r.novas != null ? { novas: Number(r.novas) } : {}),
+      ...(r.erro ? { erro: String(r.erro) } : {}),
+    };
+  }
+
+  /** Coleta que ficou aberta (app fechado no meio): fecha como interrompida. */
+  closeOpenRuns(agora: string) {
+    this.db.prepare(`UPDATE coletas SET fim = ?, erro = 'Interrompida (o app foi fechado).' WHERE fim IS NULL`).run(agora);
+  }
+}
+
+/** Filtro das consultas por assinatura (tela de Logs). */
+export interface SignatureFilter {
+  texto?: string;
+  ambiente?: string;
+  versao?: string;
+  tenant?: string;
+  host?: string;
+  fonte?: string;
+  base?: 'stack' | 'mensagem';
+  /** Primeira ocorrência da assinatura a partir deste instante (ISO ou AAAA-MM-DDTHH). */
+  novosDesde?: string;
+  /** Só estes ambientes (lista do agente). Lista vazia = nenhum. */
+  ambientes?: string[];
+}
+
+/** `c.ambiente IN (...)` da lista; `undefined` = sem filtro. Lista vazia não casa nada. */
+function inAmbientes(ambientes: string[] | undefined, coluna = 'c.ambiente'): { sql: string; args: string[] } | undefined {
+  if (!ambientes) return undefined;
+  if (!ambientes.length) return { sql: '0', args: [] };
+  return { sql: `${coluna} IN (${ambientes.map(() => '?').join(', ')})`, args: ambientes };
+}
+
+const semCuringa = (t: string) => t.replace(/[\\%_]/g, (x) => `\\${x}`);
+
+/**
+ * WHERE das consultas sobre `contagens c`. Com `juntar`, filtros que dependem da assinatura
+ * (fonte, texto, base, novos) trazem o JOIN junto; sem ele, a consulta já tem o JOIN.
+ */
+function filterSql(desdeHora: string, f: SignatureFilter, juntar = false) {
+  const where = ['c.hora >= ?'];
+  const args: (string | number)[] = [desdeHora];
+  for (const campo of ['ambiente', 'versao', 'tenant', 'host'] as const) {
+    if (f[campo]) { where.push(`c.${campo} = ?`); args.push(f[campo]!); }
+  }
+  const lista = inAmbientes(f.ambientes);
+  if (lista) { where.push(lista.sql); args.push(...lista.args); }
+  let precisaJoin = false;
+  if (f.fonte) { where.push('a.fonte = ?'); args.push(f.fonte); precisaJoin = true; }
+  if (f.base) { where.push('a.base = ?'); args.push(f.base); precisaJoin = true; }
+  if (f.novosDesde) { where.push('a.primeira_vez >= ?'); args.push(f.novosDesde); precisaJoin = true; }
+  const texto = f.texto?.trim();
+  if (texto) {
+    // cada palavra precisa aparecer em algum lugar (tipo, mensagem, stack ou id)
+    for (const palavra of texto.split(/\s+/).slice(0, 6)) {
+      const like = `%${semCuringa(palavra)}%`;
+      where.push(`(a.tipo_raiz LIKE ? ESCAPE '\\' OR a.tipo LIKE ? ESCAPE '\\' OR a.mensagem_norm LIKE ? ESCAPE '\\' OR a.frames LIKE ? ESCAPE '\\' OR a.id = ?)`);
+      args.push(like, like, like, like, palavra);
+    }
+    precisaJoin = true;
+  }
+  return { where, args, join: juntar || precisaJoin ? 'JOIN assinaturas a ON a.id = c.assinatura' : '' };
+}
