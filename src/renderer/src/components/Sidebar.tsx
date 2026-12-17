@@ -414,7 +414,7 @@ function LogsList(p: Props & { match: (...xs: (string | undefined)[]) => boolean
             return (
               <span className="relative flex size-[46px] items-center justify-center rounded-full"
                 style={{ background: `color-mix(in srgb, var(--accent) ${Math.round(8 + k * 30)}%, var(--surface))` }}>
-                <ErrorIcon assinatura={s.id} tipo={s.tipo} severidade={s.severidade ?? 'media'} className="size-5" />
+                <ErrorIcon assinatura={s.id} tipo={s.tipo} categoria={s.categoria} severidade={s.severidade ?? 'media'} className="size-5" />
                 <span className="absolute -bottom-0.5 -right-1 rounded-full border border-sidebar bg-surface px-1 text-[10px] font-semibold leading-4 tabular-nums text-text">
                   {s.n > 999 ? `${Math.round(s.n / 100) / 10}k` : s.n}
                 </span>

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { addDays, localDayOfUtcHour, localParts, periodDays, periodRangeLabel, resolvePeriod, shiftPeriod, windowHoursFor } from '../src/shared/period.ts';
 import { classifySeverity } from '../src/shared/severity.ts';
+import { classifyCategory } from '../src/shared/category.ts';
 
 // Dados sintéticos: ambientes, tenants e erros inventados.
 
@@ -223,4 +224,67 @@ test('setas do período: mês, semana e dias encostados, voltando ao atalho quan
   assert.deepEqual(shiftPeriod({ tipo: 'intervalo', de: '2026-12-12', ate: '2026-12-14' }, 1, agora), { tipo: 'intervalo', de: '2026-12-15', ate: '2026-12-16' });
   assert.equal(periodRangeLabel({ tipo: 'semana' }, agora), '14/12 a 16/12');
   assert.equal(periodRangeLabel({ tipo: 'hoje' }, agora), '16/12');
+});
+
+test('categoria por regras: tipo, mensagem e stack', () => {
+  const casos: [string, string, string][] = [
+    ['System.Data.SqlClient.SqlException', 'ERROR - Could not execute query: SELECT X.ID as ID<n>', 'banco'],
+    ['SemTipo', 'ERROR - Invalid object name dbo.Pedido', 'banco'],
+    ['SemTipo', 'ERROR - The SELECT permission was denied on the object', 'banco'],
+    ['SemTipo', '[DIAG-ALERTA] Tenant=<n> fila parada', 'alerta'],
+    ['Microsoft.CSharp.RuntimeBinder.RuntimeBinderException', 'CallSite.Target', 'codigo'],
+    ['System.NullReferenceException', 'Object reference not set to an instance of an object', 'nulo'],
+    ['System.Net.Http.HttpRequestException', 'Connection refused', 'rede'],
+    ['System.TimeoutException', 'tempo esgotado', 'tempo'],
+    ['SemTipo', 'Timeout expired. The timeout period elapsed', 'tempo'],
+    ['System.UnauthorizedAccessException', 'Access to the path is denied', 'acesso'],
+    ['System.FormatException', 'Input string was not in a correct format', 'dados'],
+    ['System.IO.FileNotFoundException', 'Could not find file', 'arquivo'],
+    ['System.OutOfMemoryException', 'sem memória', 'recurso'],
+    ['System.IO.FileLoadException', 'Could not load file or assembly', 'config'],
+    ['System.InvalidOperationException', 'Collection was modified', 'concorrencia'],
+    ['System.InvalidOperationException', 'Nullable object must have a value.', 'nulo'],
+    ['System.InvalidOperationException', 'Sequence contains no elements', 'concorrencia'],
+    ['Acme.PedidoNaoEncontradoException', 'pedido não encontrado', 'negocio'],
+    ['TypeError', 'Cannot read properties of undefined', 'nulo'],
+    ['SemTipo', 'qualquer coisa', 'outros'],
+  ];
+  for (const [tipo, mensagem, esperado] of casos) assert.equal(classifyCategory({ tipo, mensagem }), esperado, `${tipo}: ${mensagem}`);
+  assert.equal(classifyCategory({ tipo: 'SemTipo', mensagem: 'falhou', frames: 'Acme.RepositorioFolha.Salvar' }), 'banco');
+});
+
+test('migração v2: categoria gravada, filtro e distribuição no painel, volta sem perder dados e reclassifica quando as regras mudam', () => {
+  const store = new LogStore(':memory:');
+  popular(store, 24 * 3);
+  assert.equal(store.schemaVersion(), 2);
+  const cats = () => Object.fromEntries((store.db.prepare('SELECT tipo_raiz, categoria FROM assinaturas').all() as { tipo_raiz: string; categoria: string }[]).map((r) => [r.tipo_raiz, r.categoria]));
+  assert.deepEqual(cats(), { 'System.TimeoutException': 'tempo', 'Acme.ValidationException': 'dados', 'System.OutOfMemoryException': 'recurso', 'Acme.PedidoException': 'outros' });
+
+  const cfg = withDefaults({});
+  const estado = { configurado: true, coletando: false };
+  const p = panel(store, cfg, estado, { tipo: 'semana' }, {}, [], agora);
+  assert.equal(p.porCategoria.reduce((s, x) => s + x.n, 0), p.kpis.ocorrencias);
+  assert.deepEqual(p.porCategoria.map((x) => x.n), [...p.porCategoria.map((x) => x.n)].sort((a, b) => b - a));
+  const soTempo = panel(store, cfg, estado, { tipo: 'semana' }, { categoria: 'tempo' }, [], agora);
+  assert.equal(soTempo.kpis.ocorrencias, p.porCategoria.find((x) => x.categoria === 'tempo')!.n);
+  const pag = signaturePage(store, { tipo: 'semana' }, { categoria: 'recurso' }, 'frequencia', 1, 25, agora);
+  assert.deepEqual(pag.itens.map((x) => x.categoria), ['recurso']);
+  assert.equal(store.signature(pag.itens[0]!.id)!.categoria, 'recurso');
+  // categoria inventada no filtro é ignorada
+  assert.equal(panel(store, cfg, estado, { tipo: 'semana' }, { categoria: 'inventada' }, [], agora).kpis.ocorrencias, p.kpis.ocorrencias);
+
+  const soma = () => (store.db.prepare('SELECT SUM(n) AS n FROM contagens').get() as { n: number }).n;
+  const antes = soma();
+  store.migrateTo(1);
+  assert.equal(store.schemaVersion(), 1);
+  assert.ok(!(store.db.prepare('PRAGMA table_info(assinaturas)').all() as { name: string }[]).some((c) => c.name === 'categoria'));
+  assert.equal(soma(), antes);
+  store.migrateTo(2);
+  assert.equal(cats()['System.TimeoutException'], 'tempo');
+
+  // regras mudaram (versão gravada diferente): a próxima abertura reclassifica
+  store.db.prepare(`UPDATE assinaturas SET categoria = 'outros'`).run();
+  store.db.prepare(`UPDATE meta SET valor = '0' WHERE chave = 'categoria_regras'`).run();
+  store.reclassifyCategories();
+  assert.equal(cats()['System.OutOfMemoryException'], 'recurso');
 });

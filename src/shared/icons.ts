@@ -1,7 +1,9 @@
-// Ícones escolhidos pelo usuário: por erro (assinatura), por tipo de erro e por cliente.
+// Ícones escolhidos pelo usuário: por erro (assinatura), por tipo de erro, por categoria e por cliente.
 // Módulo puro (sem Electron nem React): vale para o processo principal, a interface e os testes.
 // Os nomes são os ids do AgentOps (em kebab-case, os nomes de ícone da biblioteca da interface);
 // só a interface (src/renderer/src/lib/icons.tsx) liga cada nome ao componente.
+
+import { CATEGORY_INFO, isCategory } from './category.ts';
 
 /** Severidade de um erro, para o ícone padrão e a cor. */
 export type Severity = 'critica' | 'alta' | 'media' | 'baixa';
@@ -102,6 +104,12 @@ export const CURATED_ICONS = [
   { nome: 'tractor', rotulo: 'Agro', grupo: 'cliente' },
   { nome: 'utensils', rotulo: 'Restaurante', grupo: 'cliente' },
   { nome: 'briefcase', rotulo: 'Serviços', grupo: 'cliente' },
+  // acrescentados com as categorias de erro (src/shared/category.ts)
+  { nome: 'circle-slash', rotulo: 'Valor nulo', grupo: 'erro' },
+  { nome: 'megaphone', rotulo: 'Alerta da aplicação', grupo: 'erro' },
+  { nome: 'settings', rotulo: 'Configuração', grupo: 'infra' },
+  { nome: 'shuffle', rotulo: 'Concorrência', grupo: 'infra' },
+  { nome: 'clipboard-x', rotulo: 'Regra de negócio', grupo: 'negocio' },
 ] as const satisfies readonly CuratedIcon[];
 
 /** Nome de um ícone do conjunto curado. */
@@ -131,28 +139,37 @@ export interface ClientIcon {
  * Ícones escolhidos, nos ajustes do app (chave `icones`). Mapa vazio ou chave ausente = usar o padrão.
  * - `erros`: por id da assinatura do erro.
  * - `tipos`: pela exceção raiz (`tipo_raiz`), vale para todos os erros desse tipo.
+ * - `categorias`: pela categoria do erro (src/shared/category.ts), no lugar do ícone padrão dela.
  * - `clientes`: pela chave de `clientIconKey`.
  */
 export interface IconPrefs {
   erros: Record<string, string>;
   tipos: Record<string, string>;
+  categorias: Record<string, string>;
   clientes: Record<string, ClientIcon>;
 }
 
-export const emptyIconPrefs = (): IconPrefs => ({ erros: {}, tipos: {}, clientes: {} });
+export const emptyIconPrefs = (): IconPrefs => ({ erros: {}, tipos: {}, categorias: {}, clientes: {} });
 
-/** De onde veio o ícone de um erro. */
-export type ErrorIconSource = 'assinatura' | 'tipo' | 'severidade';
+/** De onde veio o ícone de um erro. `categoria` = escolhido para a categoria; `padrao-categoria` = o padrão dela. */
+export type ErrorIconSource = 'assinatura' | 'tipo' | 'categoria' | 'padrao-categoria' | 'severidade';
 
-/** Ícone de um erro: o escolhido para a assinatura, senão o do tipo, senão o padrão da severidade. */
+/**
+ * Ícone de um erro, do mais específico para o mais geral: o escolhido para a assinatura, o do tipo, o escolhido
+ * para a categoria, o padrão da categoria e, sem categoria reconhecida, o padrão da severidade.
+ */
 export function resolveErrorIcon(
   prefs: IconPrefs | null | undefined,
-  alvo: { assinatura?: string; tipo?: string; severidade?: Severity },
+  alvo: { assinatura?: string; tipo?: string; categoria?: string; severidade?: Severity },
 ): { nome: IconName; origem: ErrorIconSource } {
   const daAssinatura = alvo.assinatura ? prefs?.erros[alvo.assinatura] : undefined;
   if (isIconName(daAssinatura)) return { nome: daAssinatura, origem: 'assinatura' };
   const doTipo = alvo.tipo ? prefs?.tipos[alvo.tipo] : undefined;
   if (isIconName(doTipo)) return { nome: doTipo, origem: 'tipo' };
+  const daCategoria = alvo.categoria ? prefs?.categorias?.[alvo.categoria] : undefined;
+  if (isIconName(daCategoria)) return { nome: daCategoria, origem: 'categoria' };
+  const padrao = isCategory(alvo.categoria) ? CATEGORY_INFO[alvo.categoria].icone : undefined;
+  if (padrao) return { nome: padrao, origem: 'padrao-categoria' };
   return { nome: SEVERITY_DEFAULT_ICON[alvo.severidade ?? 'media'], origem: 'severidade' };
 }
 

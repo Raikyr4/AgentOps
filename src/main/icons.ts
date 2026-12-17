@@ -21,7 +21,7 @@ export function iconsModule(deps: { store: Store }) {
   return {
     handlers: {
       iconPrefs: () => prefs(),
-      setErrorIcon: (alvo: { assinatura?: string; tipo?: string }, icone: string | null) => save(withErrorIcon(prefs(), alvo, icone)),
+      setErrorIcon: (alvo: { assinatura?: string; tipo?: string; categoria?: string }, icone: string | null) => save(withErrorIcon(prefs(), alvo, icone)),
       setClientIcon: (cliente: string, escolha: ClientIcon | null) => save(withClientIcon(prefs(), cliente, escolha)),
     },
   };

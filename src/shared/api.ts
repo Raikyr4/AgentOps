@@ -312,7 +312,7 @@ export interface AgentOpsApi {
   // Ícones escolhidos (por erro, por tipo de erro e por cliente). Cada mudança devolve a lista inteira.
   iconPrefs(): Promise<IconPrefs>;
   /** Exatamente um entre `assinatura` (só este erro) e `tipo` (a exceção raiz); `icone` null volta ao padrão. */
-  setErrorIcon(alvo: { assinatura?: string; tipo?: string }, icone: string | null): Promise<IconPrefs>;
+  setErrorIcon(alvo: { assinatura?: string; tipo?: string; categoria?: string }, icone: string | null): Promise<IconPrefs>;
   /** `cliente` é a chave de `clientIconKey`; `escolha` null volta às iniciais. */
   setClientIcon(cliente: string, escolha: ClientIcon | null): Promise<IconPrefs>;
   /** Coleta, análise ou configuração dos logs mudou. */

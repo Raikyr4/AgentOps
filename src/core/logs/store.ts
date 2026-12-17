@@ -7,6 +7,7 @@ import path from 'node:path';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { addDays, localDayOfUtcHour, localHourStart, localOfUtcHour, type TimeRange } from '../../shared/period.ts';
 import { classifySeverity, severityOf, severityRank, type Severity } from '../../shared/severity.ts';
+import { CATEGORY_RULES_VERSION, categoryOf, classifyCategory, type Category } from '../../shared/category.ts';
 import type { CleanupRun, CollectRun, Finding, FindingStatus, Frame, Occurrence, Sample, Signature, SignatureSummary, StoredFinding, StoredSignature } from './types.ts';
 
 const SCHEMA = `
@@ -169,8 +170,47 @@ export const MIGRACOES: Migration[] = [
         ALTER TABLE assinaturas DROP COLUMN severidade;`);
     },
   },
+  {
+    versao: 2,
+    descricao: 'categoria das assinaturas (banco, rede, permissão, dados...), por regras',
+    up(db) {
+      db.exec(`
+        ALTER TABLE assinaturas ADD COLUMN categoria TEXT NOT NULL DEFAULT 'outros';
+        CREATE INDEX IF NOT EXISTS ix_assinaturas_categoria ON assinaturas(categoria);`);
+      classifyAllCategories(db);
+    },
+    down(db) {
+      db.exec(`
+        DROP INDEX IF EXISTS ix_assinaturas_categoria;
+        ALTER TABLE assinaturas DROP COLUMN categoria;
+        DELETE FROM meta WHERE chave = 'categoria_regras';`);
+    },
+  },
 ];
 export const LOGS_SCHEMA_VERSION = MIGRACOES.at(-1)!.versao;
+
+/** Métodos e arquivos do stack gravado (JSON), em texto, para as regras de categoria. */
+function framesText(json: unknown): string {
+  try {
+    const frames = JSON.parse(String(json ?? '[]')) as Frame[];
+    return Array.isArray(frames) ? frames.map((f) => `${f.metodo ?? ''} ${f.arquivo ?? ''}`).join(' ') : '';
+  } catch {
+    return '';
+  }
+}
+
+const categoryForRow = (tipo: string, mensagem: string, frames: unknown): Category =>
+  classifyCategory({ tipo, mensagem, frames: framesText(frames) });
+
+/** Classifica todas as assinaturas com as regras atuais e guarda a versão das regras em `meta`. */
+function classifyAllCategories(db: DatabaseSync) {
+  const upd = db.prepare('UPDATE assinaturas SET categoria = ? WHERE id = ? AND categoria <> ?');
+  for (const r of db.prepare('SELECT id, tipo_raiz, mensagem_norm, frames FROM assinaturas').all() as { id: string; tipo_raiz: string; mensagem_norm: string; frames: string }[]) {
+    const c = categoryForRow(r.tipo_raiz, r.mensagem_norm, r.frames);
+    upd.run(c, r.id, c);
+  }
+  db.prepare('INSERT OR REPLACE INTO meta(chave, valor) VALUES (?, ?)').run('categoria_regras', String(CATEGORY_RULES_VERSION));
+}
 
 export interface CountRow {
   assinatura: string;
@@ -228,6 +268,21 @@ export class LogStore {
     this.db.exec('PRAGMA busy_timeout = 15000;');
     if (this.schemaVersion() === 0) this.db.exec(SCHEMA);
     this.migrateTo(LOGS_SCHEMA_VERSION);
+    this.reclassifyCategories();
+  }
+
+  /** As regras de categoria mudaram desde a última classificação (ou nunca rodaram): reclassifica tudo, uma vez. */
+  reclassifyCategories() {
+    if (this.schemaVersion() < 2 || this.meta('categoria_regras') === String(CATEGORY_RULES_VERSION)) return;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      // a outra conexão (a thread da coleta) pode ter feito enquanto esperávamos a trava
+      if (this.meta('categoria_regras') !== String(CATEGORY_RULES_VERSION)) classifyAllCategories(this.db);
+      this.db.exec('COMMIT');
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
   }
 
   schemaVersion(): number {
@@ -365,6 +420,18 @@ export class LogStore {
 
   // ---------- ingestão ----------
   /** Severidade por assinatura e nível (a classificação roda uma vez por par). */
+  private catCache = new Map<string, Category>();
+  /** Categoria de uma assinatura nova (é fixa: tipo, mensagem e stack não mudam para o mesmo id). */
+  private categoryFor(a: Signature): Category {
+    let c = this.catCache.get(a.id);
+    if (!c) {
+      c = classifyCategory({ tipo: a.tipoRaiz, mensagem: a.mensagemNormalizada, frames: a.frames.map((f) => `${f.metodo} ${f.arquivo ?? ''}`).join(' ') });
+      if (this.catCache.size > 50_000) this.catCache.clear();
+      this.catCache.set(a.id, c);
+    }
+    return c;
+  }
+
   private sevCache = new Map<string, number>();
   private severityFor(o: Occurrence, a: Signature): number {
     const k = `${a.id}|${o.nivel ?? ''}`;
@@ -378,14 +445,14 @@ export class LogStore {
   }
 
   addOccurrence(o: Occurrence, a: Signature, amostra: string | null) {
-    this.st(`INSERT INTO assinaturas(id, fonte, tipo, tipo_raiz, base, chave, frames, mensagem_norm, primeira_vez, ultima_vez, total, severidade)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+    this.st(`INSERT INTO assinaturas(id, fonte, tipo, tipo_raiz, base, chave, frames, mensagem_norm, primeira_vez, ultima_vez, total, severidade, categoria)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         total = total + 1,
         primeira_vez = MIN(primeira_vez, excluded.primeira_vez),
         ultima_vez = MAX(ultima_vez, excluded.ultima_vez),
         severidade = MAX(severidade, excluded.severidade)`)
-      .run(a.id, a.fonte, a.tipo, a.tipoRaiz, a.base, a.chave, JSON.stringify(a.frames), a.mensagemNormalizada, o.ts, o.ts, this.severityFor(o, a));
+      .run(a.id, a.fonte, a.tipo, a.tipoRaiz, a.base, a.chave, JSON.stringify(a.frames), a.mensagemNormalizada, o.ts, o.ts, this.severityFor(o, a), this.categoryFor(a));
     const hora = hourOf(o.ts);
     this.st(`INSERT INTO contagens(assinatura, hora, ambiente, tenant, versao, host, n) VALUES (?, ?, ?, ?, ?, ?, 1)
       ON CONFLICT DO UPDATE SET n = n + 1`)
@@ -437,6 +504,7 @@ export class LogStore {
       chave: String(r.chave), frames: JSON.parse(String(r.frames)) as Frame[], mensagemNormalizada: String(r.mensagem_norm),
       primeiraVez: String(r.primeira_vez), ultimaVez: String(r.ultima_vez), total: Number(r.total),
       severidade: severityOf(Number(r.severidade ?? 1)),
+      categoria: categoryOf(r.categoria),
     };
   }
 
@@ -598,13 +666,13 @@ export class LogStore {
       ? '(a.severidade + 1) * (x.ambientes + x.tenants) DESC, x.n DESC, x.id'
       : 'x.n DESC, x.id';
     const rows = this.db.prepare(`SELECT x.*, a.tipo_raiz AS tipo, a.frames, a.mensagem_norm AS mensagem, a.fonte, a.base, a.primeira_vez AS primeiraVez,
-        a.ultima_vez AS ultimaVez, a.severidade
+        a.ultima_vez AS ultimaVez, a.severidade, a.categoria
       FROM (SELECT c.assinatura AS id, SUM(c.n) AS n, COUNT(DISTINCT c.ambiente) AS ambientes,
           COUNT(DISTINCT CASE WHEN c.tenant <> 'N/A' THEN c.ambiente || '|' || c.tenant END) AS tenants, COUNT(DISTINCT c.host) AS hosts
         FROM ${q.from} ${q.join ? 'JOIN assinaturas a ON a.id = c.assinatura' : ''} ${where(q)} GROUP BY c.assinatura) x
       JOIN assinaturas a ON a.id = x.id
       ORDER BY ${ordem} LIMIT ? OFFSET ?`).all(...q.args, ...q.whereArgs, opts.limite, opts.offset) as Record<string, unknown>[];
-    return rows.map((row) => ({ ...toSummary({ ...row, ultima: String(row.ultimaVez ?? '').slice(0, 13) }), severidade: severityOf(Number(row.severidade)) }));
+    return rows.map((row) => ({ ...toSummary({ ...row, ultima: String(row.ultimaVez ?? '').slice(0, 13) }), severidade: severityOf(Number(row.severidade)), categoria: categoryOf(row.categoria) }));
   }
 
   /** Soma de uma dimensão na faixa (ambiente, versão, tenant, servidor ou fonte), da maior. */
@@ -647,11 +715,11 @@ export class LogStore {
       GROUP BY c.t`).all(...q.args, ...q.whereArgs) as { t: string; n: number }[];
   }
 
-  /** Severidade, primeira vez e fonte de cada assinatura (o painel junta em memória). */
-  signatureMeta(): Map<string, { sev: number; primeira: string; fonte: string }> {
-    const out = new Map<string, { sev: number; primeira: string; fonte: string }>();
-    for (const r of this.db.prepare('SELECT id, severidade, primeira_vez, fonte FROM assinaturas').all() as { id: string; severidade: number; primeira_vez: string; fonte: string }[]) {
-      out.set(r.id, { sev: Number(r.severidade), primeira: r.primeira_vez, fonte: r.fonte });
+  /** Severidade, categoria, primeira vez e fonte de cada assinatura (o painel junta em memória). */
+  signatureMeta(): Map<string, { sev: number; cat: Category; primeira: string; fonte: string }> {
+    const out = new Map<string, { sev: number; cat: Category; primeira: string; fonte: string }>();
+    for (const r of this.db.prepare('SELECT id, severidade, categoria, primeira_vez, fonte FROM assinaturas').all() as { id: string; severidade: number; categoria: string; primeira_vez: string; fonte: string }[]) {
+      out.set(r.id, { sev: Number(r.severidade), cat: categoryOf(r.categoria), primeira: r.primeira_vez, fonte: r.fonte });
     }
     return out;
   }
@@ -792,6 +860,7 @@ export interface SignatureFilter {
   /** Só estes ambientes (lista do agente). Lista vazia = nenhum. */
   ambientes?: string[];
   severidade?: Severity;
+  categoria?: Category;
   /** Só estas horas UTC (clique no mapa de calor). Só vale na tabela por hora. */
   horasLista?: string[];
 }
@@ -839,6 +908,7 @@ function rangeSql(r: TimeRange, f: SignatureFilter, soHoras = false): RangeSql {
   if (f.fonte) { w.push('a.fonte = ?'); wArgs.push(f.fonte); join = true; }
   if (f.base) { w.push('a.base = ?'); wArgs.push(f.base); join = true; }
   if (f.severidade) { w.push('a.severidade = ?'); wArgs.push(severityRank(f.severidade)); join = true; }
+  if (f.categoria) { w.push('a.categoria = ?'); wArgs.push(f.categoria); join = true; }
   if (f.novosDesde) { w.push('a.primeira_vez >= ?'); wArgs.push(f.novosDesde); join = true; }
   const texto = f.texto?.trim();
   if (texto) {

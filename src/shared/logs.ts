@@ -6,6 +6,7 @@
 
 import type { LogPeriod, ResolvedPeriod } from './period.ts';
 import type { Severity } from './severity.ts';
+import type { Category } from './category.ts';
 
 /** Um documento de erro já achatado. */
 export interface Occurrence {
@@ -313,6 +314,8 @@ export interface StoredSignature extends Signature {
   total: number;
   /** Severidade derivada (a maior já vista para a assinatura). */
   severidade?: Severity;
+  /** Categoria por regras (banco, rede, permissão...). */
+  categoria?: Category;
 }
 
 export interface Sample {
@@ -341,6 +344,8 @@ export interface SignatureSummary {
   ultimaHora: string;
   /** Severidade derivada (nível do log, tipo e mensagem); ausente nas listas antigas. */
   severidade?: Severity;
+  /** Categoria por regras; ausente nas listas antigas. */
+  categoria?: Category;
 }
 
 export interface CollectRun {
@@ -392,6 +397,7 @@ export interface LogsState {
 /** Filtros da tela de Logs, aplicados no banco local (sem consultar o Kibana de novo). */
 export interface LogsFilter {
   severidade?: Severity;
+  categoria?: Category;
   /** Clique no mapa de calor: dia da semana (0 = domingo) e hora local. */
   celula?: { semana: number; hora: number };
   /** Busca no tipo da exceção, na mensagem, nos métodos e arquivos do stack ou no id da assinatura. */
@@ -412,6 +418,8 @@ export interface LogsFilterOptions {
   ambientes: { chave: string; n: number; rotulo?: string }[];
   versoes: { chave: string; n: number }[];
   fontes: { chave: string; nome: string; n: number }[];
+  /** Categorias com erro no período (sem os outros filtros). */
+  categorias: { chave: Category; n: number }[];
 }
 
 /** O que o radar conseguiu olhar na última análise (para explicar um radar vazio). */
@@ -457,6 +465,8 @@ export interface LogsPanel {
   granularidade: 'hora' | 'dia';
   serie: ({ t: string } & Record<Severity, number>)[];
   porSeveridade: { severidade: Severity; n: number; assinaturas: number }[];
+  /** Por categoria, da maior; só as que têm erro no período. */
+  porCategoria: { categoria: Category; n: number; assinaturas: number }[];
   porAmbiente: { chave: string; rotulo?: string; n: number; assinaturas: number }[];
   /** [dia da semana 0 = domingo][hora local 0-23]. */
   heatmap: number[][];

@@ -134,6 +134,15 @@ Como é gravada:
 
 Se um dia o usuário precisar editar as regras com operadores prontos, o json-rules-engine é o candidato.
 
+### Categoria (entrega seguinte)
+
+A pré-categorização (banco de dados, rede, tempo esgotado, acesso, nulo, dados, arquivo, recursos, configuração, concorrência, código, negócio, alerta)
+seguiu a mesma recomendação: regras, sem biblioteca. `classifyCategory` (`src/shared/category.ts`) olha o tipo da exceção raiz, depois a mensagem,
+depois tipos genéricos demais para decidir sozinhos (`InvalidOperation`, `IllegalState`) e por fim os métodos do stack.
+
+Conferida com uma cópia de um `logs.db` real (3.023 assinaturas, cerca de 3,4 milhões de ocorrências): "outros" ficou com 347 assinaturas e menos de 1% das ocorrências.
+A categoria fica em `assinaturas.categoria` (migração v2, com índice). Quando as regras mudam, `CATEGORY_RULES_VERSION` sobe e o banco reclassifica tudo ao abrir.
+
 ## Candidatas para depois
 
 | quando | o quê |

@@ -5,6 +5,7 @@ import {
   clientIconKey, clientInitials, CURATED_ICONS, emptyIconPrefs, ICON_GROUPS, normalizeName, resolveErrorIcon, SEVERITIES, SEVERITY_DEFAULT_ICON,
 } from '../src/shared/icons.ts';
 import { checkIconName, checkImageDataUrl, ICON_LIMITS, MAX_IMAGE_BYTES, normalizePrefs, withClientIcon, withErrorIcon } from '../src/core/icons.ts';
+import { CATEGORIAS, CATEGORY_INFO } from '../src/shared/category.ts';
 
 const PNG_1PX = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 const dataUrl = (tipo: string, bytes: Buffer) => `data:${tipo};base64,${bytes.toString('base64')}`;
@@ -15,11 +16,12 @@ const png = (tamanho = 64) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47
 test('conjunto curado: nomes únicos, todos existem na biblioteca de ícones e cobrem os grupos', () => {
   const nomes = CURATED_ICONS.map((i) => i.nome);
   assert.equal(new Set(nomes).size, nomes.length, 'nome repetido');
-  assert.ok(nomes.length >= 40 && nomes.length <= 60, `${nomes.length} ícones`);
+  assert.ok(nomes.length >= 40 && nomes.length <= 72, `${nomes.length} ícones`);
   const existentes = new Set(Object.keys(dynamicIconImports));
   for (const n of nomes) assert.ok(existentes.has(n), `ícone inexistente: ${n}`);
   for (const g of ICON_GROUPS) assert.ok(CURATED_ICONS.some((i) => i.grupo === g), `grupo vazio: ${g}`);
   for (const s of SEVERITIES) assert.equal(checkIconName(SEVERITY_DEFAULT_ICON[s]), undefined, s);
+  for (const c of CATEGORIAS) if (CATEGORY_INFO[c].icone) assert.equal(checkIconName(CATEGORY_INFO[c].icone), undefined, c);
 });
 
 test('checkIconName aceita só nomes do conjunto', () => {
@@ -105,11 +107,30 @@ test('ícone de erro: por assinatura, por tipo e volta ao padrão', () => {
 
   p = withErrorIcon(p, { assinatura: 'sig1' }, null);
   assert.deepEqual(p.erros, {});
-  assert.throws(() => withErrorIcon(p, { assinatura: 'a', tipo: 'b' }, 'bug'), /um dos dois/);
-  assert.throws(() => withErrorIcon(p, {}, 'bug'), /um dos dois/);
-  assert.throws(() => withErrorIcon(p, null, 'bug'), /um dos dois/);
+  assert.throws(() => withErrorIcon(p, { assinatura: 'a', tipo: 'b' }, 'bug'), /um dos três/);
+  assert.throws(() => withErrorIcon(p, {}, 'bug'), /um dos três/);
+  assert.throws(() => withErrorIcon(p, null, 'bug'), /um dos três/);
   assert.throws(() => withErrorIcon(p, { assinatura: 'a' }, 'rocket'), /não está na lista/);
   assert.throws(() => withErrorIcon(p, { tipo: '__proto__' }, 'bug'), /inválido/);
+});
+
+test('ícone de erro pela categoria: padrão da categoria, escolha para a categoria, e o mais específico vence', () => {
+  let p = emptyIconPrefs();
+  assert.deepEqual(resolveErrorIcon(p, { assinatura: 's', tipo: 'SqlException', categoria: 'banco', severidade: 'alta' }), { nome: 'database', origem: 'padrao-categoria' });
+  // sem categoria reconhecida, segue a severidade
+  assert.deepEqual(resolveErrorIcon(p, { categoria: 'outros', severidade: 'critica' }), { nome: 'octagon-x', origem: 'severidade' });
+  assert.deepEqual(resolveErrorIcon(p, { categoria: 'inventada', severidade: 'baixa' }), { nome: 'info', origem: 'severidade' });
+  p = withErrorIcon(p, { categoria: 'banco' }, 'database-zap');
+  assert.deepEqual(p.categorias, { banco: 'database-zap' });
+  assert.deepEqual(resolveErrorIcon(p, { tipo: 'SqlException', categoria: 'banco' }), { nome: 'database-zap', origem: 'categoria' });
+  p = withErrorIcon(p, { tipo: 'SqlException' }, 'table');
+  assert.equal(resolveErrorIcon(p, { tipo: 'SqlException', categoria: 'banco' }).nome, 'table');
+  assert.throws(() => withErrorIcon(p, { categoria: 'outros' }, 'bug'), /não tem ícone próprio/);
+  assert.throws(() => withErrorIcon(p, { categoria: 'inventada' }, 'bug'), /não tem ícone próprio/);
+  // o que estiver gravado só fica com categorias que existem
+  assert.deepEqual(normalizePrefs({ categorias: { banco: 'timer', outros: 'bug', inventada: 'bug', rede: 'rocket' } }).categorias, { banco: 'timer' });
+  p = withErrorIcon(p, { categoria: 'banco' }, null);
+  assert.deepEqual(p.categorias, {});
 });
 
 test('ícone de cliente: ícone ou imagem, um dos dois, e remover', () => {

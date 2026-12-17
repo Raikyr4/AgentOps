@@ -4,11 +4,12 @@ import {
   Search, Settings2, Shield, Sparkles, Square, Users, Workflow as WorkflowIcon, X,
 } from 'lucide-react';
 import type {
-  ChatTarget, Config, DetectorId, FindingStatus, LogPeriod, LogsFilter, LogsFilterOptions, LogsHomeData, Project, RadarStatus, SignatureDetail, SignaturePage, SignatureSummary, StoredFinding,
+  ChatTarget, Config, DetectorId, Distribution, FindingStatus, LogPeriod, LogsFilter, LogsFilterOptions, LogsHomeData, Project, RadarStatus, SignatureDetail, SignaturePage, SignatureSummary, StoredFinding,
 } from '../../../../shared/api';
 import { SEVERIDADES, SEVERITY_LABEL, type Severity } from '../../../../shared/severity';
+import { CATEGORY_INFO, categoryOf, type Category } from '../../../../shared/category';
 import { BarList, Heatmap, Kpi, Pager, PeriodPicker, SEVERITY_COLOR, SeverityBars, SeverityDot } from './Panel';
-import { ErrorIcon, ErrorIconPicker } from '../icons/IconPicker';
+import { CategoryIcon, ErrorIcon, ErrorIconPicker } from '../icons/IconPicker';
 import { DETECTOR_HINT, DETECTOR_LABEL, FINDING_STATUS_LABEL } from '../../../../shared/logs';
 import { cn, errMsg } from '@/lib/utils';
 import { ViewHeader, HeaderTab } from '../ViewHeader';
@@ -141,14 +142,24 @@ export function LogsHome({ data, periodo, onPeriodo, filtro, onFiltro, onOpen, o
                       onDia={(dia) => onPeriodo({ tipo: 'intervalo', de: dia, ate: dia })} />
                   </section>
 
-                  <div className="grid grid-cols-[1fr_1.3fr] gap-3">
-                    <Section title="Por severidade">
-                      <div className="rounded-lg border border-border bg-surface p-1.5">
-                        <BarList ativo={filtro.severidade} cor={(c) => SEVERITY_COLOR[c as Severity]}
-                          itens={data.porSeveridade.map((x) => ({ chave: x.severidade, rotulo: SEVERITY_LABEL[x.severidade], n: x.n, sub: `${x.assinaturas} tipo(s)`, icone: <SeverityDot severidade={x.severidade} /> }))}
-                          onClick={(c) => mudar({ severidade: filtro.severidade === c ? undefined : c as Severity })} />
-                      </div>
-                    </Section>
+                  <div className="grid grid-cols-[1fr_1.3fr] items-start gap-3">
+                    <div className="flex min-w-0 flex-col gap-3">
+                      <Section title="Por severidade">
+                        <div className="rounded-lg border border-border bg-surface p-1.5">
+                          <BarList ativo={filtro.severidade} cor={(c) => SEVERITY_COLOR[c as Severity]}
+                            itens={data.porSeveridade.map((x) => ({ chave: x.severidade, rotulo: SEVERITY_LABEL[x.severidade], n: x.n, sub: `${x.assinaturas} tipo(s)`, icone: <SeverityDot severidade={x.severidade} /> }))}
+                            onClick={(c) => mudar({ severidade: filtro.severidade === c ? undefined : c as Severity })} />
+                        </div>
+                      </Section>
+                      <Section title="Por categoria">
+                        <div className="rounded-lg border border-border bg-surface p-1.5">
+                          <BarList ativo={filtro.categoria} cor={() => 'var(--text-muted)'}
+                            itens={data.porCategoria.map((x) => ({ chave: x.categoria, rotulo: CATEGORY_INFO[x.categoria].rotulo, n: x.n, sub: `${x.assinaturas} tipo(s)`,
+                              icone: <CategoryIcon categoria={x.categoria} className="size-3.5" />, titulo: CATEGORY_INFO[x.categoria].descricao }))}
+                            onClick={(c) => mudar({ categoria: filtro.categoria === c ? undefined : c as Category })} />
+                        </div>
+                      </Section>
+                    </div>
                     <Section title="Por ambiente (cliente)" action={<button onClick={() => onOpenEnvironment()} className="text-xs text-text-muted hover:text-text">Ver ambientes</button>}>
                       <div className="rounded-lg border border-border bg-surface p-1.5">
                         <BarList ativo={filtro.ambiente}
@@ -276,6 +287,8 @@ function FilterBar({ filtro, onFiltro, opcoes }: { filtro: LogsFilter; onFiltro:
         <FilterMenu rotulo="Ambiente" valor={filtro.ambiente} opcoes={opcoes.ambientes.map((o) => ({ id: o.chave, nome: o.rotulo ?? o.chave, n: o.n }))} onChange={(v) => mudar({ ambiente: v })} />
         <FilterMenu rotulo="Severidade" valor={filtro.severidade}
           opcoes={[...SEVERIDADES].reverse().map((s) => ({ id: s, nome: SEVERITY_LABEL[s] }))} onChange={(v) => mudar({ severidade: v as Severity | undefined })} />
+        <FilterMenu rotulo="Categoria" valor={filtro.categoria}
+          opcoes={opcoes.categorias.map((o) => ({ id: o.chave, nome: CATEGORY_INFO[o.chave].rotulo, n: o.n }))} onChange={(v) => mudar({ categoria: v as Category | undefined })} />
         <FilterMenu rotulo="Versão" valor={filtro.versao} mono opcoes={opcoes.versoes.map((o) => ({ id: o.chave, nome: o.chave, n: o.n }))} onChange={(v) => mudar({ versao: v })} />
         {opcoes.fontes.length > 1 && (
           <FilterMenu rotulo="Fonte" valor={filtro.fonte} opcoes={opcoes.fontes.map((o) => ({ id: o.chave, nome: o.nome, n: o.n }))} onChange={(v) => mudar({ fonte: v })} />
@@ -506,7 +519,7 @@ export function SignatureTable({ itens, achados, onOpen, vazio }: { itens: Signa
             <span aria-hidden className="absolute inset-y-0 left-0 bg-gradient-to-r from-accent/[0.04] to-accent/[0.14]" style={{ width: `${(s.n / max) * 100}%` }} />
             <span className="relative min-w-0 flex-1">
               <span className="flex items-center gap-1.5">
-                <ErrorIcon assinatura={s.id} tipo={s.tipo} severidade={s.severidade ?? 'media'} className="size-3.5" />
+                <ErrorIcon assinatura={s.id} tipo={s.tipo} categoria={s.categoria} severidade={s.severidade ?? 'media'} className="size-3.5" />
                 <strong className="truncate text-sm font-medium">{shortType(s.tipo)}</strong>
                 {dets.map((d) => <DetectorBadge key={d} detector={d} compact />)}
               </span>
@@ -581,11 +594,11 @@ export function SignatureView({ id, horas, onHoras, config, projects, onOpenChat
   return (
     <div className="flex h-full flex-col">
       <ViewHeader>
-        <HeaderTab icon={<ErrorIcon assinatura={a.id} tipo={a.tipo} severidade={a.severidade ?? 'media'} className="size-3.5" />} title={shortType(a.tipoRaiz)} sub={a.frames[0] ? whereLabel(a.frames, '') : 'sem stack'} />
-        <div className="ml-auto flex items-center gap-1.5">
-          <ErrorIconPicker assinatura={a.id} tipo={a.tipo} severidade={a.severidade ?? 'media'} align="end">
-            <button title="Escolher o ícone deste erro (ou de todo o tipo)" className="flex h-7 items-center gap-1.5 rounded-full border border-border-strong px-2.5 text-xs text-text hover:bg-surface-hover">
-              <ErrorIcon assinatura={a.id} tipo={a.tipo} severidade={a.severidade ?? 'media'} className="size-3.5" />Ícone
+        <HeaderTab icon={<ErrorIcon assinatura={a.id} tipo={a.tipo} categoria={a.categoria} severidade={a.severidade ?? 'media'} className="size-3.5" />} title={shortType(a.tipoRaiz)} sub={a.frames[0] ? whereLabel(a.frames, '') : 'sem stack'} />
+        <div className="no-drag ml-auto flex shrink-0 items-center gap-1.5">
+          <ErrorIconPicker assinatura={a.id} tipo={a.tipo} categoria={a.categoria} severidade={a.severidade ?? 'media'} align="end">
+            <button title="Escolher o ícone deste erro, do tipo ou da categoria" className="flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border-strong bg-surface px-2.5 text-[13px] text-text-secondary hover:bg-surface-hover hover:text-text">
+              <ErrorIcon assinatura={a.id} tipo={a.tipo} categoria={a.categoria} severidade={a.severidade ?? 'media'} className="size-4" />Ícone
             </button>
           </ErrorIconPicker>
           <WindowPicker horas={horas} onChange={onHoras} />

@@ -4,6 +4,7 @@
 
 import { addDays, cleanPeriod, localHourStart, localOfUtcHour, resolvePeriod, type LogPeriod, type TimeRange } from '../../shared/period.ts';
 import { isSeverity, SEVERIDADES, severityOf, type Severity } from '../../shared/severity.ts';
+import { CATEGORIAS, isCategory, type Category } from '../../shared/category.ts';
 import { cleanFilter } from './report.ts';
 import { hourOf, type LogStore, type SignatureFilter } from './store.ts';
 import type { LogsConfig, LogsFilter, LogsPanel, LogsState, SignaturePage } from './types.ts';
@@ -16,6 +17,7 @@ export function cleanPanelFilter(f: unknown): LogsFilter {
   const o = (f && typeof f === 'object' ? f : {}) as Record<string, unknown>;
   const out = cleanFilter(o);
   if (isSeverity(o.severidade)) out.severidade = o.severidade;
+  if (isCategory(o.categoria)) out.categoria = o.categoria;
   const c = o.celula as { semana?: unknown; hora?: unknown } | undefined;
   const semana = Number(c?.semana);
   const hora = Number(c?.hora);
@@ -54,6 +56,7 @@ function summarize(rows: { s: string; amb: string; ten: string; n: number }[], m
   const clientes = new Set<string>();
   const novas = new Set<string>();
   const porSev = SEVERIDADES.map(() => ({ n: 0, sigs: new Set<string>() }));
+  const porCat = new Map<Category, { n: number; sigs: Set<string> }>();
   const porAmb = new Map<string, { n: number; sigs: Set<string> }>();
   const porFonte = new Map<string, number>();
   for (const r of rows) {
@@ -65,6 +68,11 @@ function summarize(rows: { s: string; amb: string; ten: string; n: number }[], m
     const sev = porSev[m?.sev ?? 1]!;
     sev.n += q;
     sev.sigs.add(r.s);
+    const cat = m?.cat ?? 'outros';
+    const pc = porCat.get(cat) ?? { n: 0, sigs: new Set<string>() };
+    pc.n += q;
+    pc.sigs.add(r.s);
+    porCat.set(cat, pc);
     if (m && m.primeira >= novosDe && m.primeira < novosAte) novas.add(r.s);
     if (m) porFonte.set(m.fonte, (porFonte.get(m.fonte) ?? 0) + q);
     if (r.amb !== 'N/A') {
@@ -77,6 +85,8 @@ function summarize(rows: { s: string; amb: string; ten: string; n: number }[], m
   return {
     n, assinaturas: sigs.size, clientes: clientes.size, novas: novas.size, ambientes: porAmb.size,
     porSeveridade: [...SEVERIDADES].reverse().map((s) => ({ severidade: s, n: porSev[SEVERIDADES.indexOf(s)]!.n, assinaturas: porSev[SEVERIDADES.indexOf(s)]!.sigs.size })),
+    porCategoria: [...porCat].map(([categoria, c]) => ({ categoria, n: c.n, assinaturas: c.sigs.size }))
+      .sort((a, b) => b.n - a.n || CATEGORIAS.indexOf(a.categoria) - CATEGORIAS.indexOf(b.categoria)),
     porAmbiente: [...porAmb].map(([chave, a]) => ({ chave, n: a.n, assinaturas: a.sigs.size })).sort((a, b) => b.n - a.n),
     porFonte: [...porFonte].map(([chave, q]) => ({ chave, n: q })).sort((a, b) => b.n - a.n),
   };
@@ -135,6 +145,7 @@ export function panel(store: LogStore, cfg: LogsConfig, estado: LogsState, perio
       ambientes: geral.porAmbiente.slice(0, 300).map(({ chave, n }) => ({ chave, n })),
       versoes: store.rangeBy(p.atual, 'versao', {}, 60).map(({ chave, n }) => ({ chave, n })),
       fontes: geral.porFonte.map(({ chave, n }) => ({ chave, n, nome: nomeFonte(chave) })),
+      categorias: geral.porCategoria.map(({ categoria, n }) => ({ chave: categoria, n })),
     },
     kpis: {
       ocorrencias: atual.n,
@@ -151,6 +162,7 @@ export function panel(store: LogStore, cfg: LogsConfig, estado: LogsState, perio
     granularidade,
     serie,
     porSeveridade: atual.porSeveridade,
+    porCategoria: atual.porCategoria,
     porAmbiente: atual.porAmbiente.slice(0, 12),
     heatmap,
     // o radar e a barra lateral mostram os achados de pelo menos 7 dias, como antes: na segunda de manhã,

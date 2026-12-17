@@ -7,6 +7,8 @@ import type {
   AgentLogs, EnvironmentView, Inventory, LogsConfig, LogsFilter, LogsOverview, LogsState, SignatureDetail, StoredFinding,
 } from './types.ts';
 import { DETECTOR_LABEL } from './types.ts';
+import { CATEGORY_INFO } from '../../shared/category.ts';
+import { SEVERITY_LABEL } from '../../shared/severity.ts';
 
 const H = 3600e3;
 const desde = (agora: Date, horas: number) => hourOf(new Date(agora.getTime() - horas * H).toISOString());
@@ -61,6 +63,7 @@ export function overview(store: LogStore, cfg: LogsConfig, estado: LogsState, ho
       ambientes: store.valuesSince(ini, 'ambiente', 300),
       versoes: store.valuesSince(ini, 'versao', 60),
       fontes: store.sourcesSince(ini).map((x) => ({ ...x, nome: nomeFonte(x.chave) })),
+      categorias: [],
     },
     totais: {
       erros: totais.n,

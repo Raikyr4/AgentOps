@@ -5,6 +5,7 @@ import {
   CURATED_ICONS, ICON_GROUP_LABEL, ICON_GROUPS, iconLabel, resolveErrorIcon, SEVERITY_DEFAULT_ICON, SEVERITY_LABEL,
   type IconGroup, type IconName, type Severity,
 } from '../../../../shared/icons';
+import { CATEGORY_INFO, categoryOf, type Category } from '../../../../shared/category';
 import { cn, errMsg } from '@/lib/utils';
 import { ICON_COMPONENTS, SEVERITY_TINT, setErrorIcon, useIconPrefs } from '@/lib/icons';
 
@@ -217,24 +218,41 @@ export function IconPicker({ value, onChange, children, titulo, align = 'start',
   );
 }
 
+/** Ícone de uma categoria de erro: o escolhido para ela, senão o padrão; sem categoria, um ponto de interrogação. */
+export function CategoryIcon({ categoria, className }: { categoria?: string; className?: string }) {
+  const prefs = useIconPrefs();
+  const c = categoryOf(categoria);
+  const nome = resolveErrorIcon(prefs, { categoria: c }).nome;
+  const Icon = c === 'outros' ? ICON_COMPONENTS['circle-help'] : ICON_COMPONENTS[nome];
+  return <Icon aria-hidden className={cn('size-4 shrink-0 text-text-secondary', className)} />;
+}
+
 /**
- * Ícone de um erro: o escolhido para a assinatura, senão o do tipo (exceção raiz), senão o padrão da
- * severidade. A cor vem da severidade; o título diz de onde veio o ícone.
+ * Ícone de um erro, do mais específico ao mais geral: o escolhido para a assinatura, o do tipo (exceção raiz),
+ * o da categoria (escolhido ou padrão) e, sem categoria, o padrão da severidade. A cor vem da severidade;
+ * o título diz a categoria e de onde veio o ícone.
  */
-export function ErrorIcon({ assinatura, tipo, severidade = 'media', className }: {
+export function ErrorIcon({ assinatura, tipo, categoria, severidade = 'media', className }: {
   assinatura?: string;
   tipo?: string;
+  categoria?: string;
   severidade?: Severity;
   className?: string;
 }) {
   const prefs = useIconPrefs();
-  const { nome, origem } = resolveErrorIcon(prefs, { assinatura, tipo, severidade });
+  const { nome, origem } = resolveErrorIcon(prefs, { assinatura, tipo, categoria, severidade });
   const Icon = ICON_COMPONENTS[nome];
+  const cat = CATEGORY_INFO[categoryOf(categoria)].rotulo;
+  const sev = `severidade ${SEVERITY_LABEL[severidade].toLowerCase()}`;
   const titulo = origem === 'assinatura'
-    ? `${iconLabel(nome)}: ícone escolhido para este erro`
+    ? `${iconLabel(nome)}: ícone escolhido para este erro · ${cat} · ${sev}`
     : origem === 'tipo'
-      ? `${iconLabel(nome)}: ícone escolhido para o tipo ${tipo}`
-      : `Severidade ${SEVERITY_LABEL[severidade].toLowerCase()} (ícone padrão)`;
+      ? `${iconLabel(nome)}: ícone escolhido para o tipo ${tipo} · ${cat} · ${sev}`
+      : origem === 'categoria'
+        ? `${cat} (ícone escolhido para a categoria) · ${sev}`
+        : origem === 'padrao-categoria'
+          ? `${cat} · ${sev}`
+          : `Sem categoria · ${sev} (ícone padrão da severidade)`;
   return (
     <span role="img" aria-label={titulo} title={titulo} className="inline-flex shrink-0">
       <Icon aria-hidden className={cn('size-4', SEVERITY_TINT[severidade], className)} />
@@ -242,13 +260,16 @@ export function ErrorIcon({ assinatura, tipo, severidade = 'media', className }:
   );
 }
 
+type Escopo = 'assinatura' | 'tipo' | 'categoria';
+
 /**
- * Botão com o ícone de um erro que abre o seletor. Com `tipo`, dá para escolher se o ícone vale só para
- * este erro (assinatura) ou para todos os erros desse tipo. `children` troca o botão padrão.
+ * Botão com o ícone de um erro que abre o seletor. Dá para escolher se o ícone vale só para este erro
+ * (assinatura), para todos os erros desse tipo ou para toda a categoria. `children` troca o botão padrão.
  */
-export function ErrorIconPicker({ assinatura, tipo, severidade = 'media', className, children, align = 'start', side }: {
+export function ErrorIconPicker({ assinatura, tipo, categoria, severidade = 'media', className, children, align = 'start', side }: {
   assinatura: string;
   tipo?: string;
+  categoria?: string;
   severidade?: Severity;
   /** Classe do ícone no botão padrão. */
   className?: string;
@@ -258,28 +279,42 @@ export function ErrorIconPicker({ assinatura, tipo, severidade = 'media', classN
 }) {
   const prefs = useIconPrefs();
   const [aberto, setAberto] = useState(false);
-  const [escopo, setEscopo] = useState<'assinatura' | 'tipo'>('assinatura');
+  const [escopo, setEscopo] = useState<Escopo>('assinatura');
   const [falha, setFalha] = useState<string>();
   const busca = useRef<HTMLInputElement>(null);
+  const cat: Category = categoryOf(categoria);
+  const catInfo = CATEGORY_INFO[cat];
+  const temCategoria = !!catInfo.icone;
   const doErro = prefs.erros[assinatura];
   const doTipo = tipo ? prefs.tipos[tipo] : undefined;
+  const daCategoria = temCategoria ? prefs.categorias?.[cat] : undefined;
 
   useEffect(() => {
     if (!aberto) return;
     setFalha(undefined);
-    setEscopo(!doErro && doTipo ? 'tipo' : 'assinatura');
+    setEscopo(doErro ? 'assinatura' : doTipo ? 'tipo' : 'assinatura');
     // Só ao abrir: depois quem manda é a escolha na tela.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [aberto]);
 
-  const porTipo = escopo === 'tipo' && !!tipo;
-  const padraoNome = porTipo || !doTipo ? SEVERITY_DEFAULT_ICON[severidade] : resolveErrorIcon(prefs, { tipo, severidade }).nome;
-  const PadraoIcon = ICON_COMPONENTS[padraoNome];
+  const opcoes: [Escopo, string][] = [['assinatura', 'Este erro'], ...(tipo ? [['tipo', 'Tipo'] as [Escopo, string]] : []), ...(temCategoria ? [['categoria', 'Categoria'] as [Escopo, string]] : [])];
+  // O que vale sem escolha no escopo: o próximo da ordem (tipo, categoria, severidade).
+  const padrao = escopo === 'assinatura'
+    ? resolveErrorIcon(prefs, { tipo, categoria: cat, severidade })
+    : escopo === 'tipo'
+      ? resolveErrorIcon(prefs, { categoria: cat, severidade })
+      : { nome: catInfo.icone ?? SEVERITY_DEFAULT_ICON[severidade], origem: 'padrao-categoria' as const };
+  const PadraoIcon = ICON_COMPONENTS[padrao.nome];
+  const padraoDetalhe = padrao.origem === 'tipo' ? 'Usa o ícone escolhido para o tipo'
+    : padrao.origem === 'categoria' ? `Usa o ícone escolhido para ${catInfo.rotulo.toLowerCase()}`
+      : padrao.origem === 'padrao-categoria' ? `O da categoria (${catInfo.rotulo.toLowerCase()})`
+        : `Pela severidade (${SEVERITY_LABEL[severidade].toLowerCase()})`;
+  const valor = escopo === 'assinatura' ? doErro : escopo === 'tipo' ? doTipo : daCategoria;
 
   async function escolher(nome: IconName | null) {
     try {
       setFalha(undefined);
-      await setErrorIcon(porTipo ? { tipo: tipo! } : { assinatura }, nome);
+      await setErrorIcon(escopo === 'tipo' && tipo ? { tipo } : escopo === 'categoria' ? { categoria: cat } : { assinatura }, nome);
       setAberto(false);
     } catch (e) {
       setFalha(errMsg(e));
@@ -292,7 +327,7 @@ export function ErrorIconPicker({ assinatura, tipo, severidade = 'media', classN
         {children ?? (
           <button aria-label="Trocar o ícone do erro" title="Trocar o ícone do erro"
             className="inline-flex size-6 shrink-0 items-center justify-center rounded-md outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent/50 data-[state=open]:bg-surface-hover">
-            <ErrorIcon assinatura={assinatura} tipo={tipo} severidade={severidade} className={className} />
+            <ErrorIcon assinatura={assinatura} tipo={tipo} categoria={categoria} severidade={severidade} className={className} />
           </button>
         )}
       </P.Trigger>
@@ -300,30 +335,32 @@ export function ErrorIconPicker({ assinatura, tipo, severidade = 'media', classN
         <P.Content align={align} side={side} sideOffset={6} collisionPadding={10} className={CONTEUDO}
           onOpenAutoFocus={(e) => { e.preventDefault(); busca.current?.focus(); }}>
           <IconPickerPanel
-            value={porTipo ? doTipo : doErro}
+            value={valor}
             onPick={(nome) => void escolher(nome)}
             searchRef={busca}
             tint={SEVERITY_TINT[severidade]}
             header={
               <div className="px-3.5 pt-3">
                 <p className="text-sm font-semibold">Ícone do erro</p>
-                {tipo && (
+                {opcoes.length > 1 && (
                   <div role="group" aria-label="Vale para" className="mt-2 flex h-7 items-center rounded-full border border-border-strong p-0.5">
-                    {([['assinatura', 'Só este erro'], ['tipo', 'Todo o tipo']] as const).map(([id, rotulo]) => (
+                    {opcoes.map(([id, rotulo]) => (
                       <button key={id} aria-pressed={escopo === id} onClick={() => setEscopo(id)}
-                        title={id === 'tipo' ? tipo : undefined}
-                        className={cn('h-full flex-1 rounded-full px-2.5 text-xs transition-colors', escopo === id ? 'bg-surface-hover text-text' : 'text-text-muted hover:text-text')}>
+                        title={id === 'tipo' ? tipo : id === 'categoria' ? catInfo.rotulo : undefined}
+                        className={cn('h-full flex-1 rounded-full px-2 text-xs transition-colors', escopo === id ? 'bg-surface-hover text-text' : 'text-text-muted hover:text-text')}>
                         {rotulo}
                       </button>
                     ))}
                   </div>
                 )}
-                {porTipo && <p className="mt-1.5 truncate text-[11px] text-text-dim" title={tipo}>Vale para todos os erros {tipo}</p>}
+                {escopo === 'assinatura' && <p className="mt-1.5 truncate text-[11px] text-text-dim">Vale só para este erro</p>}
+                {escopo === 'tipo' && <p className="mt-1.5 truncate text-[11px] text-text-dim" title={tipo}>Vale para todos os erros {tipo}</p>}
+                {escopo === 'categoria' && <p className="mt-1.5 truncate text-[11px] text-text-dim">Vale para os erros de {catInfo.rotulo.toLowerCase()} sem ícone próprio</p>}
               </div>
             }
             padrao={{
               rotulo: 'Padrão',
-              detalhe: !porTipo && doTipo ? 'Usa o ícone escolhido para o tipo' : `Pela severidade (${SEVERITY_LABEL[severidade].toLowerCase()})`,
+              detalhe: padraoDetalhe,
               preview: <PadraoIcon className={cn('size-4', SEVERITY_TINT[severidade])} aria-hidden />,
             }}
             footer={falha ? <p className="text-xs text-danger-text">{falha}</p> : undefined}

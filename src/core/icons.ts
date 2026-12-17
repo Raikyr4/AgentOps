@@ -2,6 +2,7 @@
 // Puro (sem Electron): o processo principal confere de novo tudo que vem da interface antes de gravar.
 
 import { emptyIconPrefs, isIconName, type ClientIcon, type IconPrefs } from '../shared/icons.ts';
+import { CATEGORY_INFO, isCategory } from '../shared/category.ts';
 
 /** Maior imagem de cliente aceita, já decodificada. A interface reduz para 96x96 antes de mandar. */
 export const MAX_IMAGE_BYTES = 200 * 1024;
@@ -14,6 +15,7 @@ export const ICON_LIMITS = {
   chave: 300,
   erros: 5000,
   tipos: 2000,
+  categorias: 50,
   clientes: 2000,
   /** Soma das imagens de clientes (decodificadas). */
   imagensBytes: 8 * 1024 * 1024,
@@ -108,6 +110,7 @@ export function normalizePrefs(raw: unknown): IconPrefs {
   const r = raw as Partial<Record<keyof IconPrefs, unknown>>;
   prefs.erros = cleanIconMap(r.erros, ICON_LIMITS.erros);
   prefs.tipos = cleanIconMap(r.tipos, ICON_LIMITS.tipos);
+  prefs.categorias = Object.fromEntries(Object.entries(cleanIconMap(r.categorias, ICON_LIMITS.categorias)).filter(([k]) => isCategory(k) && CATEGORY_INFO[k].icone));
   if (r.clientes && typeof r.clientes === 'object' && !Array.isArray(r.clientes)) {
     let n = 0;
     let bytes = 0;
@@ -128,17 +131,22 @@ export function normalizePrefs(raw: unknown): IconPrefs {
   return prefs;
 }
 
+const MAPA_LABEL = { erros: 'por erro', tipos: 'por tipo', categorias: 'por categoria' } as const;
+
 /**
  * Grava (ou tira, com `icone` null) o ícone de um erro. `alvo` tem exatamente um entre a assinatura
- * (só este erro) e o tipo (todos os erros com essa exceção raiz). Lança Error com a mensagem para a tela.
+ * (só este erro), o tipo (todos os erros com essa exceção raiz) e a categoria (todos os erros da categoria
+ * sem ícone próprio). Lança Error com a mensagem para a tela.
  */
-export function withErrorIcon(prefs: IconPrefs, alvo: { assinatura?: unknown; tipo?: unknown } | null | undefined, icone: unknown): IconPrefs {
-  const temAssinatura = alvo?.assinatura !== undefined && alvo?.assinatura !== null && alvo?.assinatura !== '';
-  const temTipo = alvo?.tipo !== undefined && alvo?.tipo !== null && alvo?.tipo !== '';
-  if (temAssinatura === temTipo) throw new Error('Diga se o ícone vale para este erro ou para o tipo do erro (um dos dois).');
-  const mapa: 'erros' | 'tipos' = temAssinatura ? 'erros' : 'tipos';
-  const chave = cleanKey(temAssinatura ? alvo!.assinatura : alvo!.tipo);
-  if (!chave) throw new Error(mapa === 'erros' ? 'Assinatura de erro inválida.' : 'Tipo de erro inválido.');
+export function withErrorIcon(prefs: IconPrefs, alvo: { assinatura?: unknown; tipo?: unknown; categoria?: unknown } | null | undefined, icone: unknown): IconPrefs {
+  const tem = (v: unknown) => v !== undefined && v !== null && v !== '';
+  const quais = (['assinatura', 'tipo', 'categoria'] as const).filter((k) => tem(alvo?.[k]));
+  if (quais.length !== 1) throw new Error('Diga se o ícone vale para este erro, para o tipo do erro ou para a categoria (um dos três).');
+  const qual = quais[0]!;
+  const mapa = ({ assinatura: 'erros', tipo: 'tipos', categoria: 'categorias' } as const)[qual];
+  const chave = cleanKey(alvo![qual]);
+  if (!chave) throw new Error(qual === 'assinatura' ? 'Assinatura de erro inválida.' : qual === 'tipo' ? 'Tipo de erro inválido.' : 'Categoria inválida.');
+  if (qual === 'categoria' && !(isCategory(chave) && CATEGORY_INFO[chave].icone)) throw new Error('Essa categoria não tem ícone próprio: escolha para o erro ou para o tipo.');
   const atual = { ...prefs[mapa] };
   if (icone === null || icone === undefined) {
     delete atual[chave];
@@ -146,7 +154,7 @@ export function withErrorIcon(prefs: IconPrefs, alvo: { assinatura?: unknown; ti
     const erro = checkIconName(icone);
     if (erro) throw new Error(erro);
     if (!Object.hasOwn(atual, chave) && Object.keys(atual).length >= ICON_LIMITS[mapa]) {
-      throw new Error(`Já há ${ICON_LIMITS[mapa]} ícones escolhidos ${mapa === 'erros' ? 'por erro' : 'por tipo'}. Volte alguns para o padrão.`);
+      throw new Error(`Já há ${ICON_LIMITS[mapa]} ícones escolhidos ${MAPA_LABEL[mapa]}. Volte alguns para o padrão.`);
     }
     atual[chave] = icone as string;
   }

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
-  Ban, BellRing, Braces, Briefcase, Bug, Building, BuildingComplex, CalendarX, CircleExclamationPoint, CircleQuestionMark, CircleX, Clock,
+  Ban, BellRing, Braces, Briefcase, Bug, Building, BuildingComplex, CalendarX, CircleExclamationPoint, CircleQuestionMark, CircleSlash, CircleX, ClipboardX, Clock, Megaphone, Settings, Shuffle,
   Cpu, CreditCard, Database, DatabaseZap, Factory, FileBraces, FileExclamationPoint, FingerprintPattern, Flame, Gauge, HardDrive, Hash,
   Banknote, Hospital, Info, KeyRound, Landmark, LinkHorizontalOff, Lock, Mail, MemoryStick, Network, OctagonX, Package, Pill, PlugZap, Receipt,
   Scale, School, Server, ServerCrash, ShieldExclamationPoint, ShoppingCart, Siren, Skull, Store, Table, Timer, Tractor, TriangleExclamationPoint,
@@ -73,6 +73,11 @@ export const ICON_COMPONENTS: Record<IconName, LucideIcon> = {
   tractor: Tractor,
   utensils: Utensils,
   briefcase: Briefcase,
+  'circle-slash': CircleSlash,
+  megaphone: Megaphone,
+  settings: Settings,
+  shuffle: Shuffle,
+  'clipboard-x': ClipboardX,
 };
 
 /** Componente do nome, ou undefined se o nome não é do conjunto. */
@@ -120,7 +125,7 @@ export function useIconPrefs(): IconPrefs {
 }
 
 /** Escolhe (ou, com null, volta ao padrão) o ícone de um erro: só desta assinatura ou de todo o tipo. */
-export async function setErrorIcon(alvo: { assinatura: string } | { tipo: string }, icone: IconName | null): Promise<void> {
+export async function setErrorIcon(alvo: { assinatura: string } | { tipo: string } | { categoria: string }, icone: IconName | null): Promise<void> {
   publish(await window.agentops.setErrorIcon(alvo, icone));
 }
 
