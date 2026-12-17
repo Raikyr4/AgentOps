@@ -1,6 +1,6 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import { Activity, ArrowDownToLine, Bot, CalendarClock, CircleArrowUp, CircleCheck, CircleDashed, CircleHelp, CircleX, FlaskConical, FolderOpen, FolderPlus, Folders, Gauge, GitBranch, GitCompareArrows, KeyRound, Loader2, MoreHorizontal, Plus, RefreshCw, Search, Server, Settings2, Sparkles, Trash2, TriangleAlert, Upload, Users, Workflow as WorkflowIcon, X } from 'lucide-react';
-import type { Agent, AgentFolderInfo, AppUpdateInfo, Chat, ClientEnvironment, ClientsView, Config, LogsOverview, MessageHit, Project, RepoStatus, Schedule, ScheduleRun, SonarOverview, SonarProjectSummary } from '../../../shared/api';
+import type { Agent, AgentFolderInfo, AppUpdateInfo, Chat, ClientEnvironment, ClientsView, Config, LogsHomeData, MessageHit, Project, RepoStatus, Schedule, ScheduleRun, SonarOverview, SonarProjectSummary } from '../../../shared/api';
 import { describeRule } from '../../../shared/schedule-rule';
 import { cn } from '@/lib/utils';
 import { Avatar, Tag } from './ui/avatar';
@@ -63,7 +63,7 @@ interface Props {
   chats: Record<string, Chat[]>;
   schedules: Schedule[];
   lastRuns: Record<string, ScheduleRun>;
-  logs: LogsOverview | null;
+  logs: LogsHomeData | null;
   clientes: ClientsView | null;
   sonar: SonarOverview | null;
   running: Set<string>;
@@ -384,7 +384,7 @@ function LogsList(p: Props & { match: (...xs: (string | undefined)[]) => boolean
         busy={estado?.coletando}
         title="Painel"
         time={estado?.ultima?.fim ? ago(estado.ultima.fim) : undefined}
-        preview={!estado ? 'Carregando...' : !estado.configurado ? 'Conecte o Kibana' : estado.coletando ? (estado.progresso ?? 'Coletando...') : `${logs!.totais.erros.toLocaleString('pt-BR')} erros · ${logs!.totais.assinaturas} tipos`}
+        preview={!estado ? 'Carregando...' : !estado.configurado ? 'Conecte o Kibana' : estado.coletando ? (estado.progresso ?? 'Coletando...') : `${logs!.kpis.ocorrencias.toLocaleString('pt-BR')} erros · ${logs!.kpis.assinaturas} tipos · ${logs!.periodo.rotulo}`}
       />
       {abertos.length > 0 && <ListHeading>Achados</ListHeading>}
       {abertos.filter((a) => match(a.titulo)).map((a) => {

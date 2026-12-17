@@ -157,6 +157,7 @@ export function panel(store: LogStore, cfg: LogsConfig, estado: LogsState, perio
     ruido,
     avisos,
     rollupCompleto: rollupDesde <= p.diaIni,
+    retencaoDias: cfg.retencao.dias,
   };
 }
 

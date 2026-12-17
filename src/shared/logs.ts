@@ -463,7 +463,12 @@ export interface LogsPanel {
   avisos: string[];
   /** O rollup diário já cobre o período (antes disso as consultas usam a tabela por hora, mais lenta). */
   rollupCompleto: boolean;
+  /** Dias guardados (limite do intervalo personalizado). */
+  retencaoDias: number;
 }
+
+/** O que a tela de Logs e a barra lateral recebem: o painel e a primeira página da lista. */
+export type LogsHomeData = LogsPanel & { assinaturas: SignatureSummary[] };
 
 export interface SignaturePage {
   itens: SignatureSummary[];

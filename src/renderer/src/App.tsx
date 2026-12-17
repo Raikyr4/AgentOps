@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AgentFolderInfo, Chat, Config, EnvironmentView, InventoryState, LoadResult, LogsFilter, LogsOverview, ClientsView, Project, SonarOverview, RepoStatus, Schedule, ScheduleRun, SessionInfo } from '../../shared/api';
+import type { AgentFolderInfo, Chat, Config, EnvironmentView, InventoryState, LoadResult, LogsFilter, LogsHomeData, ClientsView, Project, SonarOverview, RepoStatus, Schedule, ScheduleRun, SessionInfo } from '../../shared/api';
 import { ScheduleForm } from './components/ScheduleForm';
 import { Sidebar, chatSelection, type Selection } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
@@ -18,6 +18,7 @@ import { AddFolderDialog, ChooseFolderDialog } from './components/FolderDialogs'
 import { findItem, FoldersProvider, folderLabel, samePath } from './lib/folders';
 import { EmptyState, PillButton } from './components/EmptyState';
 import { errMsg } from './lib/utils';
+import { PERIODO_PADRAO, type LogPeriod } from '../../shared/period';
 import { loadModels } from './lib/models';
 import { setAgentLooks } from './components/ui/face';
 import { Bot, CalendarClock, Plus, Sparkles, Workflow as WorkflowIcon } from 'lucide-react';
@@ -51,13 +52,15 @@ export function App() {
   const [chats, setChats] = useState<Record<string, Chat[]>>({});
   const [agentChats, setAgentChats] = useState<Chat[]>([]);
   const [schedules, setSchedules] = useState<{ lista: Schedule[]; ultimas: Record<string, ScheduleRun> }>({ lista: [], ultimas: {} });
-  const [logs, setLogs] = useState<LogsOverview | null>(null);
+  const [logs, setLogs] = useState<LogsHomeData | null>(null);
   const [logsError, setLogsError] = useState<string>();
   const [envs, setEnvs] = useState<EnvironmentView[]>([]);
   const [envsLoading, setEnvsLoading] = useState(true);
   const [inventario, setInventario] = useState<InventoryState | null>(null);
   const [logHoras, setLogHoras] = useState(24);
   const [logFiltro, setLogFiltro] = useState<LogsFilter>({});
+  // Período do painel de Logs: fica no estado da tela (vale enquanto o app está aberto) e abre na semana atual.
+  const [logPeriodo, setLogPeriodo] = useState<LogPeriod>(PERIODO_PADRAO);
   const [clientes, setClientes] = useState<ClientsView | null>(null);
   const [sonar, setSonar] = useState<SonarOverview | null>(null);
   const [sonarErro, setSonarErro] = useState<string>();
@@ -182,13 +185,18 @@ export function App() {
   // Logs do Kibana: cada aba lê só o que mostra (as consultas rodam no processo principal e custam
   // centenas de ms com muitos erros), relidas a cada coleta ou análise enquanto a aba está aberta.
   const abaLogs = sel.tab === 'logs' ? 'logs' : sel.tab === 'ambientes' ? 'ambientes' : null;
-  const reloadLogs = useCallback(async (horas: number, filtro: LogsFilter, aba: 'logs' | 'ambientes') => {
+  const reloadLogs = useCallback(async (horas: number, filtro: LogsFilter, aba: 'logs' | 'ambientes', periodo: LogPeriod) => {
     const pedido = ++pedidoLogs.current;
     try {
       if (aba === 'logs') {
-        const [o, inv] = await Promise.all([window.agentops.logsOverview(horas, filtro), window.agentops.logInventory()]);
+        // Agregações e a primeira página da lista saem prontas do processo principal (nada de filtrar aqui).
+        const [painel, pagina, inv] = await Promise.all([
+          window.agentops.logsPanel(periodo, filtro),
+          window.agentops.logsSignaturePage(periodo, filtro, 'frequencia', 1, 50),
+          window.agentops.logInventory(),
+        ]);
         if (pedido !== pedidoLogs.current) return; // filtro mudou no meio: vale a resposta mais nova
-        setLogs(o);
+        setLogs({ ...painel, assinaturas: pagina.itens });
         setInventario(inv);
       } else {
         const [e, inv, cl] = await Promise.all([
@@ -209,14 +217,14 @@ export function App() {
   }, []);
   useEffect(() => {
     if (!abaLogs) return;
-    void reloadLogs(logHoras, logFiltro, abaLogs);
+    void reloadLogs(logHoras, logFiltro, abaLogs, logPeriodo);
     let t: ReturnType<typeof setTimeout> | undefined;
     const off = window.agentops.onLogsChanged(() => {
       clearTimeout(t);
-      t = setTimeout(() => void reloadLogs(logHoras, logFiltro, abaLogs), 400);
+      t = setTimeout(() => void reloadLogs(logHoras, logFiltro, abaLogs, logPeriodo), 400);
     });
     return () => { off(); clearTimeout(t); };
-  }, [reloadLogs, logHoras, logFiltro, abaLogs]);
+  }, [reloadLogs, logHoras, logFiltro, abaLogs, logPeriodo]);
   // Andamento da coleta: só atualiza a linha de progresso (não relê os painéis).
   useEffect(() => window.agentops.onLogsProgress((p) => {
     setLogs((cur) => (cur ? { ...cur, estado: { ...cur.estado, coletando: p.coletando, ...(p.progresso ? { progresso: p.progresso } : {}) } } : cur));
@@ -508,7 +516,7 @@ export function App() {
       setSel({ tab: 'projetos', projectId: projetoId, chatId });
     };
     content = sel.logKey === 'config' ? (
-      <LogsSettings onSaved={() => void reloadLogs(logHoras, logFiltro, 'logs')} />
+      <LogsSettings onSaved={() => void reloadLogs(logHoras, logFiltro, 'logs', logPeriodo)} />
     ) : sel.logKey?.startsWith('s:') ? (
       <SignatureView
         key={sel.logKey}
@@ -524,8 +532,9 @@ export function App() {
       <LogsHome
         data={logs}
         erro={logsError}
-        horas={logHoras}
-        onHoras={setLogHoras}
+        onRetry={() => void reloadLogs(logHoras, logFiltro, 'logs', logPeriodo)}
+        periodo={logPeriodo}
+        onPeriodo={setLogPeriodo}
         filtro={logFiltro}
         onFiltro={setLogFiltro}
         onOpen={(key) => setSel({ tab: 'logs', logKey: key })}

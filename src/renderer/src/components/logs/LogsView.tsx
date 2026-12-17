@@ -4,8 +4,10 @@ import {
   Search, Settings2, Shield, Sparkles, Square, Users, Workflow as WorkflowIcon, X,
 } from 'lucide-react';
 import type {
-  ChatTarget, Config, DetectorId, FindingStatus, LogsFilter, LogsFilterOptions, LogsOverview, Project, RadarStatus, SignatureDetail, SignatureSummary, StoredFinding,
+  ChatTarget, Config, DetectorId, FindingStatus, LogPeriod, LogsFilter, LogsFilterOptions, LogsHomeData, Project, RadarStatus, SignatureDetail, SignaturePage, SignatureSummary, StoredFinding,
 } from '../../../../shared/api';
+import { SEVERIDADES, SEVERITY_LABEL, type Severity } from '../../../../shared/severity';
+import { BarList, Heatmap, Kpi, Pager, PeriodPicker, SEVERITY_COLOR, SeverityBars, SeverityDot } from './Panel';
 import { DETECTOR_HINT, DETECTOR_LABEL, FINDING_STATUS_LABEL } from '../../../../shared/logs';
 import { cn, errMsg } from '@/lib/utils';
 import { ViewHeader, HeaderTab } from '../ViewHeader';
@@ -21,10 +23,10 @@ import { ago, DETECTOR_AVATAR, DetectorBadge, DetectorIcon, shortType, STATUS_TO
 
 // ---------- painel ----------
 
-export function LogsHome({ data, horas, onHoras, filtro, onFiltro, onOpen, onConfig, onOpenEnvironment, onTeam, erro }: {
-  data: LogsOverview | null;
-  horas: number;
-  onHoras: (h: number) => void;
+export function LogsHome({ data, periodo, onPeriodo, filtro, onFiltro, onOpen, onConfig, onOpenEnvironment, onTeam, erro, onRetry }: {
+  data: LogsHomeData | null;
+  periodo: LogPeriod;
+  onPeriodo: (p: LogPeriod) => void;
   filtro: LogsFilter;
   onFiltro: (f: LogsFilter) => void;
   onOpen: (key: string) => void;
@@ -32,11 +34,10 @@ export function LogsHome({ data, horas, onHoras, filtro, onFiltro, onOpen, onCon
   onOpenEnvironment: (ambiente?: string) => void;
   onTeam: () => void;
   erro?: string;
+  onRetry?: () => void;
 }) {
   const [coletando, setColetando] = useState(false);
   const [falha, setFalha] = useState<string>();
-  const [limite, setLimite] = useState(25);
-  useEffect(() => setLimite(25), [filtro, horas]);
   const estado = data?.estado;
   const ocupado = coletando || !!estado?.coletando;
 
@@ -58,47 +59,104 @@ export function LogsHome({ data, horas, onHoras, filtro, onFiltro, onOpen, onCon
   const idsFiltrados = new Set(data?.assinaturas.map((a) => a.id));
   const abertos = (data?.achados.filter((a) => a.status === 'novo' || a.status === 'visto' || a.status === 'triado') ?? [])
     .filter((a) => !filtrando || (a.assinatura ? idsFiltrados.has(a.assinatura) : !!filtro.ambiente && a.ambiente === filtro.ambiente));
+  const mudar = (parte: Partial<LogsFilter>) => onFiltro(limparFiltro({ ...filtro, ...parte }));
+  const k = data?.kpis;
   return (
     <div className="flex h-full flex-col">
       <ViewHeader>
         <HeaderTab icon={<Activity className="size-3.5 text-text-muted" />} title="Logs" sub={estado?.historico ? `coletado até ${new Date(estado.historico.fim).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}` : undefined} />
         <div className="ml-auto flex items-center gap-1.5">
-          <WindowPicker horas={horas} onChange={onHoras} />
+          <PeriodPicker periodo={periodo} onChange={onPeriodo} maxDias={data?.retencaoDias ?? 45} dias={data ? [data.periodo.diaIni, data.periodo.diaFim] : undefined} />
           {ocupado ? (
             <button onClick={() => void window.agentops.stopCollectLogs()} title="Parar a coleta" className="flex h-7 items-center gap-1.5 rounded-full border border-border-strong px-3 text-xs text-text hover:bg-surface-hover">
               <Loader2 className="size-3.5 animate-spin" /> Coletando <Square className="size-2.5 fill-current" />
             </button>
           ) : (
             <button onClick={() => void coletar()} title="Busca os erros novos no Kibana agora" className="flex h-7 items-center gap-1.5 rounded-full bg-light px-3 text-xs font-semibold text-light-fg hover:bg-white">
-              <RefreshCw className="size-3.5" /> Coletar agora
+              <RefreshCw className="size-3.5" /> Coletar
             </button>
           )}
-          <button onClick={onConfig} title="Configurar Kibana" className="flex size-7 items-center justify-center rounded-full text-text-muted hover:bg-surface-hover hover:text-text"><Settings2 className="size-4" /></button>
+          <button onClick={onConfig} title="Configurar Kibana e retenção" className="flex size-7 items-center justify-center rounded-full text-text-muted hover:bg-surface-hover hover:text-text"><Settings2 className="size-4" /></button>
         </div>
       </ViewHeader>
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex max-w-[920px] flex-col gap-6 px-6 pb-16 pt-4">
-          {(falha || erro) && <Alert>{falha ?? erro}</Alert>}
+        <div className="mx-auto flex max-w-[1040px] flex-col gap-5 px-6 pb-16 pt-4">
+          {falha && <Alert>{falha}</Alert>}
+          {erro && (
+            <Alert>
+              <span className="flex-1">Não deu para ler o painel: {erro}</span>
+              {onRetry && <button onClick={onRetry} className="shrink-0 underline hover:no-underline">Tentar de novo</button>}
+            </Alert>
+          )}
           {estado?.progresso && <p className="flex items-center gap-2 text-sm text-text-muted"><Loader2 className="size-3.5 animate-spin" />{estado.progresso}</p>}
           {!ocupado && estado?.ultima?.erro && <Alert tom="aviso">Última coleta: {estado.ultima.erro}</Alert>}
           {/* coleta parada e histórico curto aparecem no cartão do radar */}
           {data?.avisos.filter((a) => !data.radar || !/^(A coleta parou|Histórico curto|Pico desligado)/.test(a)).map((a) => <Alert key={a} tom="info">{a}</Alert>)}
+          {data && !data.rollupCompleto && <Alert tom="info">Preparando o histórico antigo para consultas rápidas (uma vez, depois da atualização). Os números já estão certos; só podem demorar um pouco mais.</Alert>}
 
           {!data ? (
-            <div className="flex justify-center py-20"><Loader2 className="size-5 animate-spin text-text-muted" /></div>
+            erro ? null : <PanelSkeleton />
           ) : (
             <>
-              <FilterBar filtro={filtro} onFiltro={onFiltro} opcoes={data.opcoes} />
-              <div className="grid grid-cols-4 gap-3">
-                <Stat icon={<Activity />} tom="bg-accent/15 text-accent-text" rotulo="Erros" valor={fmtNum(data.totais.erros)} />
-                <Stat icon={<Layers />} tom="bg-chat/15 text-chat" rotulo="Tipos de erro" valor={fmtNum(data.totais.assinaturas)} />
-                <Stat icon={<Server />} tom="bg-success/12 text-success" rotulo="Ambientes com erro" valor={fmtNum(data.totais.ambientes)} onClick={() => onOpenEnvironment()} />
-                <Stat icon={<BellOff />} tom="bg-surface-hover text-text-muted" rotulo="Filtrados (ruído)" valor={fmtNum(data.totais.suprimidos)} title={data.ruido.map((r) => `${r.motivo}: ${r.n}`).join('\n') || undefined} />
+              <div className="flex flex-col gap-1.5">
+                <FilterBar filtro={filtro} onFiltro={onFiltro} opcoes={data.opcoes} />
+                <p className="px-1 text-xs text-text-dim">
+                  {data.periodo.rotulo} · horário de Brasília · comparado com {data.periodo.anteriorRotulo}{data.periodo.emCurso ? ' até a mesma hora' : ''}
+                </p>
               </div>
 
-              <section className="rounded-lg border border-border bg-surface px-4 pb-3 pt-7">
-                <HourlyBars serie={data.serie} height={110} coletado={estado?.historico} />
-              </section>
+              <div className="grid grid-cols-5 gap-3">
+                <Kpi icon={<Activity />} tom="bg-accent/15 text-accent-text" rotulo="Ocorrências" valor={fmtNum(k!.ocorrencias)} atual={k!.ocorrencias} anterior={k!.ocorrenciasAnterior} />
+                <Kpi icon={<Layers />} tom="bg-chat/15 text-chat" rotulo="Tipos de erro" valor={fmtNum(k!.assinaturas)} atual={k!.assinaturas} anterior={k!.assinaturasAnterior} />
+                <Kpi icon={<Sparkles />} tom="bg-danger/12 text-danger-text" rotulo="Erros novos" valor={fmtNum(k!.novas)} atual={k!.novas} anterior={k!.novasAnterior}
+                  onClick={() => mudar({ novos: !filtro.novos })} title="Tipos de erro vistos pela primeira vez no período (clique para filtrar)" />
+                <Kpi icon={<Server />} tom="bg-success/12 text-success" rotulo="Ambientes afetados" valor={fmtNum(k!.ambientes)} sub={`${fmtNum(k!.clientes)} cliente(s) (tenants)`} onClick={() => onOpenEnvironment()} />
+                <Kpi icon={<Clock />} tom="bg-surface-hover text-text-muted" rotulo="Média por hora" valor={fmtNum(k!.porHora)}
+                  sub={k!.suprimidos ? `${fmtNum(k!.suprimidos)} filtrados como ruído` : 'nenhum ruído filtrado'}
+                  title={'Os logs coletados são só de erro, então não há taxa de erro (falta o total de requisições). A média por hora mostra a intensidade.' + (data.ruido.length ? `\n${data.ruido.map((r) => `${r.motivo}: ${r.n}`).join('\n')}` : '')} />
+              </div>
+
+              {!k!.ocorrencias ? (
+                <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-border px-4 py-10 text-center">
+                  <Check className="size-5 text-success" />
+                  <p className="text-sm font-medium">{filtrando ? 'Nenhum erro com esse filtro no período.' : 'Nenhum erro coletado no período.'}</p>
+                  <p className="max-w-md text-xs text-text-muted">{filtrando ? 'Tire algum filtro ou aumente o período.' : estado?.historico ? 'Escolha um período maior, ou confira se a coleta está rodando.' : 'A primeira coleta ainda não terminou.'}</p>
+                  <div className="mt-1 flex gap-2">
+                    {filtrando && <PillButton onClick={() => onFiltro({})}><X /> Limpar filtros</PillButton>}
+                    {periodo.tipo !== '30d' && <PillButton onClick={() => onPeriodo({ tipo: '30d' })}>Ver 30 dias</PillButton>}
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <section className="rounded-lg border border-border bg-surface px-4 pb-3 pt-3">
+                    <SeverityBars data={data} severidade={filtro.severidade} onSeveridade={(s) => mudar({ severidade: s })}
+                      onDia={(dia) => onPeriodo({ tipo: 'intervalo', de: dia, ate: dia })} />
+                  </section>
+
+                  <div className="grid grid-cols-[1fr_1.3fr] gap-3">
+                    <Section title="Por severidade">
+                      <div className="rounded-lg border border-border bg-surface p-1.5">
+                        <BarList ativo={filtro.severidade} cor={(c) => SEVERITY_COLOR[c as Severity]}
+                          itens={data.porSeveridade.map((x) => ({ chave: x.severidade, rotulo: SEVERITY_LABEL[x.severidade], n: x.n, sub: `${x.assinaturas} tipo(s)`, icone: <SeverityDot severidade={x.severidade} /> }))}
+                          onClick={(c) => mudar({ severidade: filtro.severidade === c ? undefined : c as Severity })} />
+                      </div>
+                    </Section>
+                    <Section title="Por ambiente (cliente)" action={<button onClick={() => onOpenEnvironment()} className="text-xs text-text-muted hover:text-text">Ver ambientes</button>}>
+                      <div className="rounded-lg border border-border bg-surface p-1.5">
+                        <BarList ativo={filtro.ambiente}
+                          itens={data.porAmbiente.map((x) => ({ chave: x.chave, rotulo: x.rotulo ?? x.chave, n: x.n, sub: `${x.assinaturas} tipo(s)` }))}
+                          onClick={(c) => mudar({ ambiente: filtro.ambiente === c ? undefined : c })} />
+                      </div>
+                    </Section>
+                  </div>
+
+                  <Section title="Quando acontece (dia da semana x hora, horário de Brasília)">
+                    <div className="rounded-lg border border-border bg-surface p-3">
+                      <Heatmap grade={data.heatmap} celula={filtro.celula} onCelula={(c) => mudar({ celula: c })} />
+                    </div>
+                  </Section>
+                </>
+              )}
 
               <Section title={`Radar · ${abertos.length} achado(s) aberto(s)${filtrando ? ' com o filtro' : ''}`} action={estado?.proximaEm && <span className="text-xs text-text-dim">próxima coleta às {new Date(estado.proximaEm).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</span>}>
                 {!filtrando && data.radar && <RadarStatusCard radar={data.radar} vazio={!abertos.length} ocupado={ocupado} onColetar={() => void coletar()} />}
@@ -115,22 +173,72 @@ export function LogsHome({ data, horas, onHoras, filtro, onFiltro, onOpen, onCon
 
               {!filtrando && <TeamCard onTeam={onTeam} />}
 
-              <Section title={filtrando ? `Erros com o filtro · ${fmtNum(data.totais.assinaturas)} tipo(s)` : 'Erros mais frequentes'}>
-                <SignatureTable itens={data.assinaturas.slice(0, limite)} achados={data.achados} onOpen={(id) => onOpen(`s:${id}`)} />
-                {data.assinaturas.length > limite && (
-                  <button onClick={() => setLimite((n) => n + 50)} className="w-full rounded-md py-2 text-xs text-text-muted hover:bg-surface-hover hover:text-text">
-                    Mostrar mais ({fmtNum(data.assinaturas.length - limite)})
-                  </button>
-                )}
-                {data.totais.assinaturas > data.assinaturas.length && data.assinaturas.length <= limite && (
-                  <p className="px-1 text-xs text-text-dim">Mostrando os {data.assinaturas.length} mais frequentes de {fmtNum(data.totais.assinaturas)}. Use os filtros para achar os outros.</p>
-                )}
-              </Section>
+              <SignatureList periodo={periodo} filtro={filtro} versao={data} achados={data.achados} onOpen={(id) => onOpen(`s:${id}`)} />
             </>
           )}
         </div>
       </div>
     </div>
+  );
+}
+
+/** Tira do filtro o que está vazio (o objeto vai para o estado e para o processo principal). */
+function limparFiltro(f: LogsFilter): LogsFilter {
+  const novo: LogsFilter = { ...f };
+  for (const k of Object.keys(novo) as (keyof LogsFilter)[]) if (novo[k] === undefined || novo[k] === '' || novo[k] === false) delete novo[k];
+  return novo;
+}
+
+function PanelSkeleton() {
+  return (
+    <div className="flex animate-pulse flex-col gap-5" aria-busy="true" aria-label="Carregando o painel">
+      <div className="h-8 rounded-md bg-surface" />
+      <div className="grid grid-cols-5 gap-3">{[0, 1, 2, 3, 4].map((i) => <div key={i} className="h-[92px] rounded-lg bg-surface" />)}</div>
+      <div className="h-[190px] rounded-lg bg-surface" />
+      <div className="grid grid-cols-2 gap-3"><div className="h-40 rounded-lg bg-surface" /><div className="h-40 rounded-lg bg-surface" /></div>
+    </div>
+  );
+}
+
+/** Lista de erros do período, paginada no processo principal, por frequência ou por impacto. */
+function SignatureList({ periodo, filtro, versao, achados, onOpen }: { periodo: LogPeriod; filtro: LogsFilter; versao: unknown; achados: StoredFinding[]; onOpen: (id: string) => void }) {
+  const [ordem, setOrdem] = useState<'frequencia' | 'impacto'>('frequencia');
+  const [pagina, setPagina] = useState(1);
+  const [porPagina, setPorPagina] = useState(25);
+  const [page, setPage] = useState<SignaturePage | null>(null);
+  const [carregando, setCarregando] = useState(true);
+  const [falha, setFalha] = useState<string>();
+  const chave = JSON.stringify([periodo, filtro, ordem, porPagina]);
+  useEffect(() => setPagina(1), [chave]);
+  useEffect(() => {
+    let vivo = true;
+    setCarregando(true);
+    window.agentops.logsSignaturePage(periodo, filtro, ordem, pagina, porPagina)
+      .then((p) => { if (vivo) { setPage(p); setFalha(undefined); } })
+      .catch((e) => { if (vivo) setFalha(errMsg(e)); })
+      .finally(() => { if (vivo) setCarregando(false); });
+    return () => { vivo = false; };
+  }, [chave, pagina, versao]);
+  return (
+    <Section title={`Erros do período${page ? ` · ${fmtNum(page.total)} tipo(s)` : ''}`}
+      action={
+        <div className="flex h-7 items-center rounded-full border border-border-strong p-0.5" role="group" aria-label="Ordenar por">
+          {(['frequencia', 'impacto'] as const).map((o) => (
+            <button key={o} onClick={() => setOrdem(o)} aria-pressed={ordem === o}
+              title={o === 'impacto' ? 'Peso da severidade x (ambientes + clientes afetados)' : 'Mais ocorrências primeiro'}
+              className={cn('h-full rounded-full px-2.5 text-xs transition-colors', ordem === o ? 'bg-surface-hover text-text' : 'text-text-muted hover:text-text')}>
+              {o === 'frequencia' ? 'Frequência' : 'Impacto'}
+            </button>
+          ))}
+        </div>
+      }>
+      {falha && <Alert>Não deu para ler a lista: {falha}</Alert>}
+      <div className={cn('transition-opacity', carregando && page && 'opacity-50')}>
+        {page ? <SignatureTable itens={page.itens} achados={achados} onOpen={onOpen} vazio="Nenhum erro no período com esses filtros." />
+          : !falha && <div className="flex justify-center py-8"><Loader2 className="size-4 animate-spin text-text-muted" /></div>}
+      </div>
+      {page && page.total > page.porPagina && <Pager pagina={page.pagina} porPagina={page.porPagina} total={page.total} onPagina={setPagina} onPorPagina={setPorPagina} />}
+    </Section>
   );
 }
 
@@ -145,9 +253,7 @@ function FilterBar({ filtro, onFiltro, opcoes }: { filtro: LogsFilter; onFiltro:
     return () => clearTimeout(t);
   }, [texto, filtro]);
   function mudar(parte: Partial<LogsFilter>) {
-    const novo: LogsFilter = { ...filtro, ...parte };
-    for (const k of Object.keys(novo) as (keyof LogsFilter)[]) if (novo[k] === undefined || novo[k] === '' || novo[k] === false) delete novo[k];
-    onFiltro(novo);
+    onFiltro(limparFiltro({ ...filtro, ...parte }));
   }
   const ativos = Object.keys(filtro).length;
   return (
@@ -160,6 +266,8 @@ function FilterBar({ filtro, onFiltro, opcoes }: { filtro: LogsFilter; onFiltro:
           {texto && <button onClick={() => { setTexto(''); mudar({ texto: undefined }); }} aria-label="Limpar busca" className="text-text-dim hover:text-text"><X className="size-3.5" /></button>}
         </label>
         <FilterMenu rotulo="Ambiente" valor={filtro.ambiente} opcoes={opcoes.ambientes.map((o) => ({ id: o.chave, nome: o.rotulo ?? o.chave, n: o.n }))} onChange={(v) => mudar({ ambiente: v })} />
+        <FilterMenu rotulo="Severidade" valor={filtro.severidade}
+          opcoes={[...SEVERIDADES].reverse().map((s) => ({ id: s, nome: SEVERITY_LABEL[s] }))} onChange={(v) => mudar({ severidade: v as Severity | undefined })} />
         <FilterMenu rotulo="Versão" valor={filtro.versao} mono opcoes={opcoes.versoes.map((o) => ({ id: o.chave, nome: o.chave, n: o.n }))} onChange={(v) => mudar({ versao: v })} />
         {opcoes.fontes.length > 1 && (
           <FilterMenu rotulo="Fonte" valor={filtro.fonte} opcoes={opcoes.fontes.map((o) => ({ id: o.chave, nome: o.nome, n: o.n }))} onChange={(v) => mudar({ fonte: v })} />
@@ -174,6 +282,18 @@ function FilterBar({ filtro, onFiltro, opcoes }: { filtro: LogsFilter; onFiltro:
       </div>
       {ativos > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          {filtro.celula && (
+            <span className="flex h-6 items-center gap-1 rounded-full border border-border-strong pl-2 pr-0.5 text-text-secondary">
+              {['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'][filtro.celula.semana]} às {String(filtro.celula.hora).padStart(2, '0')}h
+              <button onClick={() => mudar({ celula: undefined })} aria-label="Tirar filtro de horário" className="flex size-5 items-center justify-center rounded-full hover:bg-surface-hover"><X className="size-3" /></button>
+            </span>
+          )}
+          {filtro.novos && (
+            <span className="flex h-6 items-center gap-1 rounded-full border border-border-strong pl-2 pr-0.5 text-text-secondary">
+              Só erros novos
+              <button onClick={() => mudar({ novos: undefined })} aria-label="Tirar filtro de novos" className="flex size-5 items-center justify-center rounded-full hover:bg-surface-hover"><X className="size-3" /></button>
+            </span>
+          )}
           <button onClick={() => { setTexto(''); onFiltro({}); }} className="text-text-muted hover:text-text hover:underline">Limpar {ativos > 1 ? `os ${ativos} filtros` : 'o filtro'}</button>
         </div>
       )}
@@ -366,8 +486,8 @@ function FindingCard({ f, onClick }: { f: StoredFinding; onClick: () => void }) 
   );
 }
 
-export function SignatureTable({ itens, achados, onOpen }: { itens: SignatureSummary[]; achados?: StoredFinding[]; onOpen: (id: string) => void }) {
-  if (!itens.length) return <p className="px-1 text-sm text-text-muted">Nenhum erro nessa janela.</p>;
+export function SignatureTable({ itens, achados, onOpen, vazio }: { itens: SignatureSummary[]; achados?: StoredFinding[]; onOpen: (id: string) => void; vazio?: string }) {
+  if (!itens.length) return <p className="px-1 text-sm text-text-muted">{vazio ?? 'Nenhum erro nessa janela.'}</p>;
   const max = Math.max(...itens.map((i) => i.n));
   return (
     <div className="overflow-hidden rounded-lg border border-border">
@@ -378,6 +498,7 @@ export function SignatureTable({ itens, achados, onOpen }: { itens: SignatureSum
             <span aria-hidden className="absolute inset-y-0 left-0 bg-gradient-to-r from-accent/[0.04] to-accent/[0.14]" style={{ width: `${(s.n / max) * 100}%` }} />
             <span className="relative min-w-0 flex-1">
               <span className="flex items-center gap-1.5">
+                <SeverityDot severidade={s.severidade} />
                 <strong className="truncate text-sm font-medium">{shortType(s.tipo)}</strong>
                 {dets.map((d) => <DetectorBadge key={d} detector={d} compact />)}
               </span>
