@@ -4,10 +4,12 @@ import {
 } from 'lucide-react';
 import type { ClientEnvironment, ClientEnvStatus, ClientRow, ClientsView, SignatureSummary } from '../../../../shared/api';
 import { CLIENT_ENV_STATUS_LABEL } from '../../../../shared/logs';
+import { clientIconKey } from '../../../../shared/icons';
 import { cn, errMsg } from '@/lib/utils';
 import { Button } from '../ui/button';
 import { fmtNum } from './charts';
 import { ago, shortType, whereLabel } from './common';
+import { ClientBadge, ClientIconEditor } from '../icons/ClientBadge';
 
 const PAGINA = 150;
 
@@ -30,6 +32,9 @@ function calor(n: number, max: number): CSSProperties | undefined {
 
 const data = (iso?: string) => (iso ? new Date(iso).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '');
 const dataHora = (iso?: string) => (iso ? new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '');
+/** Nome para as iniciais e a cor da marca do cliente: o nome, o alias ou o tenant. */
+const nomeDaMarca = (c: ClientRow) => c.nome ?? c.alias ?? c.tenant ?? c.ambiente;
+
 const semAcento = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 
 /** Clientes com a versão do ambiente em que estão, no estilo de um painel de versões. */
@@ -187,6 +192,7 @@ function ClientLine({ c, a, horas, aberto, linhaNova, maxErros, onToggle, onOpen
         className={cn('grid w-full grid-cols-[minmax(0,2.2fr)_70px_minmax(0,1.3fr)_minmax(0,1.6fr)_64px_76px] items-center gap-3 px-3 py-2 text-left text-sm transition-colors hover:bg-surface-hover', aberto && 'bg-surface-hover')}>
         <span className="flex min-w-0 items-center gap-1.5">
           <ChevronRight className={cn('size-3.5 shrink-0 text-text-dim transition-transform', aberto && 'rotate-90')} />
+          <ClientBadge cliente={clientIconKey(c)} nome={nomeDaMarca(c)} size={24} className="ml-0.5" />
           <span className="min-w-0">
             <span className="block truncate font-medium">{c.nome ?? `Tenant ${c.tenant}`}</span>
             {(c.alias || c.origem === 'cadastro') && (
@@ -240,6 +246,14 @@ function ClientDetail({ c, a, horas, onOpenAmbiente }: { c: ClientRow; a: Client
   return (
     <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] gap-4 bg-black/10 px-4 py-3 text-sm">
       <div className="flex min-w-0 flex-col gap-3">
+        <div className="flex items-center gap-3">
+          <ClientIconEditor cliente={clientIconKey(c)} nome={nomeDaMarca(c)} size={40} />
+          <div className="flex min-w-0 flex-col">
+            <span className="text-[11px] font-medium uppercase tracking-wide text-text-dim">Cliente</span>
+            <b className="truncate font-medium">{c.nome ?? `Tenant ${c.tenant}`}</b>
+            {(c.alias || c.tenant) && <span className="truncate text-xs text-text-dim">{[c.alias, c.tenant ? `tenant ${c.tenant}` : ''].filter(Boolean).join(', ')}</span>}
+          </div>
+        </div>
         <div className="flex flex-col gap-1">
           <span className="text-[11px] font-medium uppercase tracking-wide text-text-dim">Ambiente</span>
           <span className="flex items-center gap-1.5"><StatusIcon status={a.status} /><b className="font-medium">{a.nome}</b>

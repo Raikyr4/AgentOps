@@ -29,6 +29,8 @@ export type { ScheduleRule, Weekday } from './schedule-rule.ts';
 import type { Schedule, ScheduleInput, ScheduleRun } from '../core/schedule.ts';
 export type * from './logs.ts';
 export type * from './sonar.ts';
+export type { ClientIcon, IconPrefs } from './icons.ts';
+import type { ClientIcon, IconPrefs } from './icons.ts';
 import type {
   AgentSonar, SonarConfig, SonarConfigState, SonarIssueFilter, SonarOverview, SonarProjectView, SonarRemoteProject, SonarState, SonarTestResult,
 } from './sonar.ts';
@@ -306,6 +308,13 @@ export interface AgentOpsApi {
   sonarIssueUrl(chave: string, issue?: string): Promise<string>;
   onSonarChanged(cb: () => void): () => void;
   onSonarProgress(cb: (estado: SonarState) => void): () => void;
+
+  // Ícones escolhidos (por erro, por tipo de erro e por cliente). Cada mudança devolve a lista inteira.
+  iconPrefs(): Promise<IconPrefs>;
+  /** Exatamente um entre `assinatura` (só este erro) e `tipo` (a exceção raiz); `icone` null volta ao padrão. */
+  setErrorIcon(alvo: { assinatura?: string; tipo?: string }, icone: string | null): Promise<IconPrefs>;
+  /** `cliente` é a chave de `clientIconKey`; `escolha` null volta às iniciais. */
+  setClientIcon(cliente: string, escolha: ClientIcon | null): Promise<IconPrefs>;
   /** Coleta, análise ou configuração dos logs mudou. */
   onLogsChanged(fn: () => void): () => void;
   /** Andamento da coleta, sem reler os painéis. */

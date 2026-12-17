@@ -23,6 +23,7 @@ const METODOS = [
   'logsPanel', 'logsSignaturePage', 'logsRetentionState', 'logsRetentionPreview', 'logsCleanupNow',
   'sonarConfig', 'saveSonarConfig', 'testSonar', 'sonarRemoteProjects', 'syncSonar', 'stopSyncSonar', 'sonarOverview', 'sonarProject',
   'sonarBriefPreview', 'investigateSonar', 'sonarIssueUrl',
+  'iconPrefs', 'setErrorIcon', 'setClientIcon',
 ] as const;
 
 const api = Object.fromEntries(METODOS.map((m) => [m, call(m)])) as unknown as AgentOpsApi;

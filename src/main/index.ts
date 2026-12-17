@@ -19,6 +19,7 @@ import { sonarModule } from './sonar.ts';
 import { githubHandlers } from './github.ts';
 import { scheduleModule } from './schedules.ts';
 import { logsModule } from './logs.ts';
+import { iconsModule } from './icons.ts';
 import { sessionHandlers } from './session.ts';
 import type { Scheduler } from '../core/schedule.ts';
 import {
@@ -848,6 +849,7 @@ app.whenReady().then(() => {
     ...agenda.handlers,
     ...logsMod.handlers,
     ...sonarMod.handlers,
+    ...iconsModule({ store }).handlers,
   });
   createWindow();
   startUpdater((info) => sendToUi('app-update', info));
