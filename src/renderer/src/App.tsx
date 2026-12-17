@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import type { AgentFolderInfo, Chat, Config, EnvironmentView, InventoryState, LoadResult, LogsFilter, LogsHomeData, ClientsView, Project, SonarOverview, RepoStatus, Schedule, ScheduleRun, SessionInfo } from '../../shared/api';
 import { ScheduleForm } from './components/ScheduleForm';
 import { Sidebar, chatSelection, type Selection } from './components/Sidebar';
@@ -16,6 +16,7 @@ import { FirstRun, FIRST_RUN_KEY } from './components/FirstRun';
 import { LoadResultDialog, PushDialog } from './components/RepoDialogs';
 import { AddFolderDialog, ChooseFolderDialog } from './components/FolderDialogs';
 import { findItem, FoldersProvider, folderLabel, samePath } from './lib/folders';
+import { NavProvider, type NavApi } from './lib/nav';
 import { EmptyState, PillButton } from './components/EmptyState';
 import { errMsg } from './lib/utils';
 import { PERIODO_PADRAO, windowHoursFor, type LogPeriod } from '../../shared/period';
@@ -115,6 +116,63 @@ export function App() {
   // Primeiro uso: confere se claude e codex estão instalados e logados.
   const [firstRunOpen, setFirstRunOpen] = useState(() => !localStorage.getItem(FIRST_RUN_KEY));
   const [helpOpen, setHelpOpen] = useState(false);
+
+  // Histórico das telas, como num navegador: cada mudança de tela, de filtro ou de período dos logs vira
+  // uma entrada; voltar e avançar só andam na pilha (a entrada atual é igual ao topo, então não empilha de novo).
+  const hist = useRef<{ pilha: Local[]; i: number }>({ pilha: [], i: -1 });
+  const [, setHistVer] = useState(0);
+  useEffect(() => {
+    const atual: Local = { sel, filtro: logFiltro, periodo: logPeriodo, ajuda: helpOpen };
+    const h = hist.current;
+    const topo = h.pilha[h.i];
+    if (topo && sameLocal(topo, atual)) return;
+    h.pilha = [...h.pilha.slice(0, h.i + 1), atual].slice(-HIST_MAX);
+    h.i = h.pilha.length - 1;
+    setHistVer((v) => v + 1);
+  }, [sel, logFiltro, logPeriodo, helpOpen]);
+  const irPara = useCallback((i: number) => {
+    const h = hist.current;
+    const alvo = h.pilha[i];
+    if (!alvo) return;
+    h.i = i;
+    setSel(alvo.sel);
+    setLogFiltro(alvo.filtro);
+    setLogPeriodo(alvo.periodo);
+    setHelpOpen(alvo.ajuda);
+    setHistVer((v) => v + 1);
+  }, []);
+  const voltar = useCallback(() => irPara(hist.current.i - 1), [irPara]);
+  const avancar = useCallback(() => irPara(hist.current.i + 1), [irPara]);
+  // Recarregar: relê os dados do App e monta a tela de novo (formulários em edição ficam como estão).
+  const [recarga, setRecarga] = useState(0);
+  const [recarregando, setRecarregando] = useState(false);
+  const recarregarRef = useRef<() => Promise<void>>(async () => {});
+  // Alt+Seta e os botões laterais do mouse andam no histórico; F5 recarrega a tela (o Ctrl+R do Electron recarrega a janela inteira).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        e.preventDefault();
+        if (e.key === 'ArrowLeft') voltar(); else avancar();
+      }
+      if (e.key === 'F5' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        void recarregarRef.current();
+      }
+    };
+    const onMouse = (e: MouseEvent) => {
+      if (e.button === 3 || e.button === 4) {
+        e.preventDefault();
+        if (e.button === 3) voltar(); else avancar();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('mouseup', onMouse);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('mouseup', onMouse);
+    };
+  }, [voltar, avancar]);
+
 
   const reloadConfig = useCallback(async () => {
     try {
@@ -378,6 +436,34 @@ export function App() {
     setSel(next);
   };
 
+  // Telas que só mostram dados são montadas de novo ao recarregar; as que têm texto digitado (formulários,
+  // conversa, nova sessão) só relêem as listas, para não perder o que a pessoa escreveu.
+  const remonta = (sel.tab === 'logs' && sel.logKey !== 'config') || sel.tab === 'ambientes' || (sel.tab === 'qualidade' && sel.sonarKey !== 'config');
+  const recarregar = async () => {
+    if (recarregando) return;
+    setRecarregando(true);
+    const inicio = Date.now();
+    try {
+      if (sel.tab === 'logs' || sel.tab === 'ambientes') await reloadLogs(logHoras, logFiltro, sel.tab, logPeriodo);
+      else if (sel.tab === 'qualidade') await reloadSonar();
+      else if (sel.tab === 'agenda') setSchedules(await window.agentops.schedules());
+      else await Promise.all([reloadConfig(), reloadFolders(), reloadProjects(), reloadChats()]);
+      if (remonta) setRecarga((n) => n + 1);
+    } catch (err) {
+      alert(errMsg(err));
+    } finally {
+      // O giro fica pelo menos um instante, para dar para ver que recarregou.
+      setTimeout(() => setRecarregando(false), Math.max(0, 350 - (Date.now() - inicio)));
+    }
+  };
+  recarregarRef.current = recarregar;
+  const nav: NavApi = {
+    podeVoltar: hist.current.i > 0,
+    podeAvancar: hist.current.i < hist.current.pilha.length - 1,
+    voltar, avancar, recarregando,
+    recarregar: () => void recarregar(),
+  };
+
   const updateChat = async (c: Chat, patch: { titulo?: string; fixado?: boolean }) => {
     try {
       await window.agentops.updateChat(c.id, patch);
@@ -596,6 +682,7 @@ export function App() {
 
   return (
     <FoldersProvider value={{ folders, projects, reload: reloadFolders }}>
+    <NavProvider value={nav}>
     <div className="flex h-full bg-frame">
       <Sidebar
         sel={sel}
@@ -655,7 +742,7 @@ Os workflows ${usedBy.join(', ')} usam este agente.` : '';
         }}
       >
         <main className="relative z-[1] flex min-w-0 flex-1 flex-col pb-[5px] pr-[5px]">
-          <div className={helpOpen ? 'hidden' : 'contents'}>{content}</div>
+          <div className={helpOpen ? 'hidden' : 'contents'}><Fragment key={remonta ? recarga : 'fixo'}>{content}</Fragment></div>
           {helpOpen && <HelpPage onBack={() => setHelpOpen(false)} />}
         </main>
       </Sidebar>
@@ -686,9 +773,20 @@ Os workflows ${usedBy.join(', ')} usam este agente.` : '';
             : 'O time já existe nessa pasta: cacador-de-bugs, revisor-preventivo e o workflow caca-bugs.');
         }} />
     </div>
+    </NavProvider>
     </FoldersProvider>
   );
 }
+
+/** Uma entrada do histórico de navegação. */
+interface Local {
+  sel: Selection;
+  filtro: LogsFilter;
+  periodo: LogPeriod;
+  ajuda: boolean;
+}
+const HIST_MAX = 100;
+const sameLocal = (a: Local, b: Local) => a.ajuda === b.ajuda && JSON.stringify([a.sel, a.filtro, a.periodo]) === JSON.stringify([b.sel, b.filtro, b.periodo]);
 
 /** Conversa de um agente: pelo nome e pela pasta (o mesmo nome pode existir em duas pastas). */
 function isAgentChat(c: Chat, nome: string, pasta?: string): boolean {

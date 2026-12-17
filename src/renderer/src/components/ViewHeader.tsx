@@ -1,13 +1,15 @@
 import type { ReactNode } from 'react';
 import { cn } from '@/lib/utils';
+import { NavButtons } from '@/lib/nav';
 
 /**
  * Faixa de 38 px no topo do conteúdo, fora do cartão: serve de barra de título (arrastar) e de
- * cabeçalho da tela. A aba da tela (TabShape) encosta no cartão logo abaixo.
+ * cabeçalho da tela. Começa com voltar, avançar e recarregar; a aba da tela (TabShape) encosta no cartão logo abaixo.
  */
 export function ViewHeader({ children, className }: { children?: ReactNode; className?: string }) {
   return (
-    <header className={cn('drag flex h-[var(--titlebar)] shrink-0 items-center gap-1 pl-2 pr-[calc(var(--titlebar-controls)+8px)] pt-0.5', className)}>
+    <header className={cn('drag flex h-[var(--titlebar)] shrink-0 items-center gap-1 pl-1.5 pr-[calc(var(--titlebar-controls)+8px)] pt-0.5', className)}>
+      <NavButtons className="mr-1" />
       {children}
     </header>
   );
