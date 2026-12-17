@@ -588,11 +588,24 @@ export class LogStore {
   }
 
   /** Distribuição de uma assinatura por ambiente, versão, tenant ou servidor. */
+  /** Distribuição de um erro por campo. Tenant sai por ambiente + tenant (o mesmo número em outro ambiente é outro cliente). */
   distribution(assinatura: string, campo: 'ambiente' | 'versao' | 'tenant' | 'host', desdeHora: string, limite = 20, ambientes?: string[]) {
     const f = inAmbientes(ambientes, 'ambiente');
-    return this.db.prepare(`SELECT ${campo} AS chave, SUM(n) AS n, MIN(hora) AS primeira, MAX(hora) AS ultima FROM contagens
-      WHERE assinatura = ? AND hora >= ? ${f ? `AND ${f.sql}` : ''} GROUP BY ${campo} ORDER BY n DESC LIMIT ?`)
-      .all(assinatura, desdeHora, ...(f?.args ?? []), limite) as { chave: string; n: number; primeira: string; ultima: string }[];
+    const grupo = campo === 'tenant' ? 'ambiente, tenant' : campo;
+    return this.db.prepare(`SELECT ${campo} AS chave, ${campo === 'tenant' ? 'ambiente, ' : ''}SUM(n) AS n, MIN(hora) AS primeira, MAX(hora) AS ultima FROM contagens
+      WHERE assinatura = ? AND hora >= ? ${f ? `AND ${f.sql}` : ''} GROUP BY ${grupo} ORDER BY n DESC LIMIT ?`)
+      .all(assinatura, desdeHora, ...(f?.args ?? []), limite) as { chave: string; ambiente?: string; n: number; primeira: string; ultima: string }[];
+  }
+
+  /** Alcance de um erro desde a hora dada: ambientes, clientes (ambiente + tenant), versões e servidores distintos, sem "N/A". */
+  reach(assinatura: string, desdeHora: string, ambientes?: string[]): { ambientes: number; tenants: number; versoes: number; hosts: number } {
+    const f = inAmbientes(ambientes, 'ambiente');
+    const r = this.db.prepare(`SELECT COUNT(DISTINCT NULLIF(ambiente, 'N/A')) AS ambientes,
+        COUNT(DISTINCT CASE WHEN tenant <> 'N/A' THEN ambiente || '|' || tenant END) AS tenants,
+        COUNT(DISTINCT NULLIF(versao, 'N/A')) AS versoes, COUNT(DISTINCT NULLIF(host, 'N/A')) AS hosts
+      FROM contagens WHERE assinatura = ? AND hora >= ? ${f ? `AND ${f.sql}` : ''}`)
+      .get(assinatura, desdeHora, ...(f?.args ?? [])) as Record<string, number>;
+    return { ambientes: Number(r.ambientes ?? 0), tenants: Number(r.tenants ?? 0), versoes: Number(r.versoes ?? 0), hosts: Number(r.hosts ?? 0) };
   }
 
   /** Assinaturas com ocorrências desde a hora dada, com os totais da janela. */

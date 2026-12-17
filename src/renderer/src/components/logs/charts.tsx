@@ -108,7 +108,8 @@ export function Sparkline({ valores, width = 96, height = 24, className }: { val
 
 /** Lista de distribuição (ambiente, versão, servidor): barra proporcional atrás do rótulo e o número à direita. */
 export function DistributionList({ itens, total, onClick, vazio = 'Nada', max = 8 }: {
-  itens: { chave: string; n: number; sub?: string }[];
+  /** `rotulo`: o que aparece no lugar da chave (ex.: nome do cliente de um tenant). */
+  itens: { chave: string; rotulo?: string; n: number; sub?: string }[];
   total?: number;
   onClick?: (chave: string) => void;
   vazio?: string;
@@ -126,7 +127,7 @@ export function DistributionList({ itens, total, onClick, vazio = 'Nada', max = 
           <Tag key={i.chave} onClick={onClick ? () => onClick(i.chave) : undefined}
             className={cn('relative flex h-8 items-center gap-2 overflow-hidden rounded-md px-2.5 text-left text-sm', onClick && 'hover:bg-surface-hover')}>
             <span aria-hidden className="absolute inset-y-1 left-0 rounded-r-[4px] bg-accent/15" style={{ width: `${Math.max(2, (i.n / Math.max(1, base)) * 100)}%` }} />
-            <span className="relative min-w-0 flex-1 truncate text-text">{i.chave}</span>
+            <span className="relative min-w-0 flex-1 truncate text-text" title={i.rotulo && i.sub ? `${i.rotulo} · ${i.sub}` : undefined}>{i.rotulo ?? i.chave}</span>
             {i.sub && <span className="relative shrink-0 truncate text-xs text-text-muted">{i.sub}</span>}
             <span className="relative shrink-0 tabular-nums text-text-secondary">{fmtNum(i.n)}</span>
           </Tag>

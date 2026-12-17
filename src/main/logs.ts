@@ -17,7 +17,7 @@ import { BUG_TEAM, BUG_WORKFLOW } from '../core/logs/team.ts';
 import type { Store } from '../core/db.ts';
 import type { Runner } from '../core/runner.ts';
 import {
-  agentBrief, environmentOptions, checkNoiseRule, checkQuery, hasCollectFilter, clientsView, logEnvironmentLabels, collect, connection, detect, environments, errorQuery, fetchInventory, indicesFor, LogStore,
+  agentBrief, environmentOptions, checkNoiseRule, checkQuery, hasCollectFilter, clientsView, logEnvironmentLabels, tenantNames, collect, connection, detect, environments, errorQuery, fetchInventory, indicesFor, LogStore,
   mergeInventory, Noise, overview, parseCatalog, parseServerTypes, sampleDocument, sanitize, search, signatureBrief, signatureDetail,
   suggestFields, whoAmI, withDefaults, panel, signaturePage, retentionCut,
   RETENCAO_MAX_DIAS, RETENCAO_MIN_DIAS, RETENCAO_PADRAO,
@@ -521,8 +521,21 @@ export function logsModule(deps: {
         return { dias: d, corte, ...logs.retentionPreview(corte) };
       },
       logsCleanupNow: async () => { await limpar('manual'); return estadoRetencao(); },
-      logSignature: (id: string, horas: number) => signatureDetail(logs, String(id), clampHoras(horas)),
-      logEnvironments: (horas: number) => environments(logs, cfg(), clampHoras(horas), new Date(), inventario()),
+      logSignature: (id: string, horas: number) => {
+        const d = signatureDetail(logs, String(id), clampHoras(horas));
+        if (d) {
+          // nome do cliente de cada tenant (cadastro, depois o que os logs trazem)
+          const nomes = tenantNames(catalogo(), inventario(), d.tenants.filter((t) => t.ambiente).map((t) => ({ ambiente: t.ambiente!, tenant: t.chave })));
+          for (const t of d.tenants) { const n = t.ambiente ? nomes.get(`${t.ambiente}\n${t.chave}`) : undefined; if (n) t.rotulo = n; }
+        }
+        return d;
+      },
+      logEnvironments: (horas: number) => {
+        const envs = environments(logs, cfg(), clampHoras(horas), new Date(), inventario());
+        const nomes = tenantNames(catalogo(), inventario(), envs.flatMap((e) => e.tenants.map((t) => ({ ambiente: e.ambiente, tenant: t.tenant }))));
+        for (const e of envs) for (const t of e.tenants) { const n = nomes.get(`${e.ambiente}\n${t.tenant}`); if (n) t.nome = n; }
+        return envs;
+      },
       logInventory: () => estadoInventario(),
       logClients: (horas: number) => clientsView(logs, cfg(), catalogo(), inventario(), clampHoras(horas)),
       importCatalog: (texto: string) => {

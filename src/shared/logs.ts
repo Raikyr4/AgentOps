@@ -363,6 +363,10 @@ export interface Distribution {
   n: number;
   primeira: string;
   ultima: string;
+  /** Só nos tenants: o mesmo número em ambientes diferentes é outro cliente. */
+  ambiente?: string;
+  /** Só nos tenants: nome do cliente (cadastro ou o que os próprios logs trazem). */
+  rotulo?: string;
 }
 
 export interface SignatureDetail {
@@ -372,6 +376,8 @@ export interface SignatureDetail {
   versoes: Distribution[];
   tenants: Distribution[];
   hosts: Distribution[];
+  /** Quantos distintos na janela, sem "N/A" (as listas acima podem vir cortadas). Cliente = ambiente + tenant. */
+  alcance: { ambientes: number; tenants: number; versoes: number; hosts: number };
   amostras: Sample[];
   achados: StoredFinding[];
 }
@@ -520,7 +526,8 @@ export interface EnvironmentView {
   versao?: string;
   versoes: { versao: string; n: number; primeira: string; ultima: string }[];
   servidores: { host: string; versao?: string; n: number; ultima: string }[];
-  tenants: { tenant: string; n: number; ultima: string }[];
+  /** `nome`: nome do cliente (cadastro ou o que os próprios logs trazem). */
+  tenants: { tenant: string; n: number; ultima: string; nome?: string }[];
   /** Servidores em versões diferentes. */
   divergente: boolean;
   serie: number[];

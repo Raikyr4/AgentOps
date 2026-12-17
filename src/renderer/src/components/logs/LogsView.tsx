@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Popover as P } from 'radix-ui';
 import {
   Activity, BellOff, Bot, Check, ChevronDown, CircleAlert, Clock, Copy, Database, FileCode2, Layers, Loader2, Radar, RefreshCw, Send, Server,
   Search, Settings2, Shield, Sparkles, Square, Users, Workflow as WorkflowIcon, X,
@@ -414,6 +415,84 @@ export function Stat({ icon, tom, rotulo, valor, onClick, title }: { icon: React
   );
 }
 
+const fmtVisto = (iso: string) => new Date(iso.length === 13 ? `${iso}:00:00Z` : iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+
+/**
+ * Card de número da tela de um erro que abre, numa lista suspensa, o que ele conta (servidores, ambientes,
+ * clientes, versões), com ocorrências e quando apareceu. Busca quando a lista é longa; `onItem` torna as linhas clicáveis.
+ */
+function StatList({ icon, tom, rotulo, valor, titulo, itens, total, vazio, onItem, itemDica, mono }: {
+  icon: ReactNode; tom: string; rotulo: string; valor: string; titulo: string; itens: (Distribution & { sub?: string })[];
+  /** Quantos existem na janela; maior que a lista quando ela veio cortada. */
+  total?: number; vazio: string;
+  onItem?: (chave: string) => void; itemDica?: string; mono?: boolean;
+}) {
+  const [aberto, setAberto] = useState(false);
+  const [busca, setBusca] = useState('');
+  const soma = itens.reduce((s, i) => s + i.n, 0);
+  const max = Math.max(1, ...itens.map((i) => i.n));
+  const t = busca.trim().toLowerCase();
+  const lista = t ? itens.filter((i) => [i.chave, i.rotulo, i.sub].some((x) => x?.toLowerCase().includes(t))) : itens;
+  return (
+    <P.Root open={aberto} onOpenChange={(o) => { setAberto(o); if (!o) setBusca(''); }}>
+      <P.Trigger asChild>
+        <button title={`Ver ${titulo.toLowerCase()}`}
+          className="group flex flex-col gap-2 rounded-lg border border-border bg-surface px-3.5 py-3 text-left outline-none transition-colors hover:border-border-strong hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent/50 data-[state=open]:border-border-strong data-[state=open]:bg-surface-hover">
+          <span className="flex items-center gap-2 text-xs text-text-muted">
+            <span className={cn('flex size-6 shrink-0 items-center justify-center rounded-md [&_svg]:size-3.5', tom)}>{icon}</span>
+            <span className="min-w-0 flex-1 truncate">{rotulo}</span>
+            <ChevronDown className="size-3.5 shrink-0 text-text-dim transition-transform group-hover:text-text-muted group-data-[state=open]:rotate-180" />
+          </span>
+          <span className="text-2xl font-semibold tabular-nums">{valor}</span>
+        </button>
+      </P.Trigger>
+      <P.Portal>
+        <P.Content align="start" sideOffset={6} collisionPadding={10}
+          className="pop z-50 flex max-h-[min(440px,var(--radix-popover-content-available-height))] w-[360px] flex-col overflow-hidden rounded-card border border-border-strong bg-surface-raised shadow-2xl shadow-black/60 outline-none">
+          <div className="flex items-baseline justify-between gap-2 border-b border-border px-3.5 pb-2 pt-3">
+            <p className="truncate text-sm font-semibold">{titulo}</p>
+            {itens.length > 0 && (
+              <span className="shrink-0 text-xs tabular-nums text-text-muted">
+                {total && total > itens.length ? `${fmtNum(itens.length)} de ${fmtNum(total)}` : fmtNum(itens.length)} · {fmtNum(soma)} ocorr.
+              </span>
+            )}
+          </div>
+          {itens.length > 8 && (
+            <label className="mx-2.5 mt-2 flex h-8 shrink-0 items-center gap-2 rounded-md border border-border-strong bg-black/10 px-2.5 focus-within:border-text-muted/60">
+              <Search className="size-3.5 shrink-0 text-text-dim" />
+              <input autoFocus value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar"
+                className="min-w-0 flex-1 bg-transparent text-sm text-text outline-none placeholder:text-text-dim" />
+            </label>
+          )}
+          <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+            {!itens.length ? <p className="px-2 py-5 text-center text-sm text-text-muted">{vazio}</p>
+              : !lista.length ? <p className="px-2 py-4 text-center text-sm text-text-muted">Nada encontrado.</p>
+                : lista.map((i) => {
+                  const Tag = onItem ? 'button' : 'div';
+                  return (
+                    <Tag key={i.chave} onClick={onItem ? () => { setAberto(false); onItem(i.chave); } : undefined}
+                      title={`Primeira vez: ${fmtVisto(i.primeira)}\nÚltima: ${fmtVisto(i.ultima)}`}
+                      className={cn('relative flex w-full items-center gap-2 overflow-hidden rounded-md px-2.5 py-1.5 text-left', onItem && 'hover:bg-surface-hover')}>
+                      <span aria-hidden className="absolute inset-y-1 left-0 rounded-r-[4px] bg-accent/15" style={{ width: `${Math.max(2, (i.n / max) * 100)}%` }} />
+                      <span className="relative flex min-w-0 flex-1 flex-col">
+                        <span className={cn('selectable truncate text-sm text-text', mono && 'font-mono')}>{i.rotulo ?? i.chave}</span>
+                        <span className="truncate text-[11px] text-text-dim">{i.sub ? `${i.sub} · ` : ''}última {fmtVisto(i.ultima)}</span>
+                      </span>
+                      <span className="relative shrink-0 text-right text-sm tabular-nums text-text-secondary">
+                        {fmtNum(i.n)}<span className="ml-1.5 text-[11px] text-text-dim">{Math.round((i.n / Math.max(1, soma)) * 100)}%</span>
+                      </span>
+                    </Tag>
+                  );
+                })}
+          </div>
+          {total !== undefined && total > itens.length && <p className="border-t border-border px-3.5 py-2 text-[11px] text-text-dim">Mostrando os {fmtNum(itens.length)} com mais ocorrências.</p>}
+          {onItem && itens.length > 0 && itemDica && <p className="border-t border-border px-3.5 py-2 text-[11px] text-text-dim">{itemDica}</p>}
+        </P.Content>
+      </P.Portal>
+    </P.Root>
+  );
+}
+
 const ORDEM_DETECTORES: DetectorId[] = ['nova', 'regressao', 'pico', 'espalhamento', 'canario', 'divergencia'];
 const fmtDiaHora = (iso: string) => new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
@@ -563,6 +642,27 @@ export function SignatureView({ id, horas, onHoras, config, projects, onOpenChat
 
   const a = det.assinatura;
   const total = det.serie.reduce((s, x) => s + x.n, 0);
+  // "N/A" = o log não trouxe o campo: não conta nos cards nem nas listas
+  const valido = (d: Distribution) => d.chave !== 'N/A';
+  const ambientes = det.ambientes.filter(valido);
+  // cliente = ambiente + tenant (o mesmo número em outro ambiente é outro cliente), com o nome quando se sabe
+  const tenants = det.tenants.filter(valido).map((t) => ({
+    ...t,
+    chave: `${t.ambiente ?? ''}|${t.chave}`,
+    rotulo: t.rotulo ?? `Tenant ${t.chave}`,
+    sub: t.ambiente ? `${t.ambiente} · tenant ${t.chave}` : `tenant ${t.chave}`,
+  }));
+  const versoes = det.versoes.filter(valido);
+  const hosts = det.hosts.filter(valido);
+  const janela = horas >= 48 ? `${horas / 24} d` : `${horas} h`;
+  // as listas podem vir cortadas (as maiores primeiro): os cards mostram quantos existem de fato
+  const alcance = {
+    ambientes: Math.max(ambientes.length, det.alcance?.ambientes ?? 0),
+    tenants: Math.max(tenants.length, det.alcance?.tenants ?? 0),
+    versoes: Math.max(versoes.length, det.alcance?.versoes ?? 0),
+    hosts: Math.max(hosts.length, det.alcance?.hosts ?? 0),
+  };
+  const categoria = CATEGORY_INFO[categoryOf(a.categoria)];
   const abertos = det.achados.filter((f) => f.status !== 'ignorado');
   const status = det.achados[0]?.status;
 
@@ -624,6 +724,14 @@ export function SignatureView({ id, horas, onHoras, config, projects, onOpenChat
           {erro && <Alert>{erro}</Alert>}
           <div className="flex flex-col gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
+              <span title={categoria.descricao} className="flex h-6 items-center gap-1.5 rounded-full border border-border-strong px-2 text-xs text-text-secondary">
+                <CategoryIcon categoria={a.categoria} className="size-3.5" />{categoria.rotulo}
+              </span>
+              {a.severidade && (
+                <span title="Severidade derivada do nível do log, do tipo e da mensagem" className="flex h-6 items-center gap-1.5 rounded-full border border-border-strong px-2 text-xs text-text-secondary">
+                  <SeverityDot severidade={a.severidade} />Severidade {SEVERITY_LABEL[a.severidade].toLowerCase()}
+                </span>
+              )}
               {[...new Set(abertos.map((f) => f.detector))].map((d) => <DetectorBadge key={d} detector={d} />)}
               <span className="text-xs text-text-dim">assinatura {a.id} · fonte {a.fonte} · desde {new Date(a.primeiraVez).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' })}</span>
             </div>
@@ -641,10 +749,15 @@ export function SignatureView({ id, horas, onHoras, config, projects, onOpenChat
           ))}
 
           <div className="grid grid-cols-4 gap-3">
-            <Stat icon={<Activity />} tom="bg-accent/15 text-accent-text" rotulo={`Ocorrências (${horas >= 48 ? `${horas / 24} d` : `${horas} h`})`} valor={fmtNum(total)} />
-            <Stat icon={<Server />} tom="bg-success/12 text-success" rotulo="Ambientes" valor={fmtNum(det.ambientes.length)} />
-            <Stat icon={<Users />} tom="bg-chat/15 text-chat" rotulo="Clientes" valor={fmtNum(det.tenants.length)} />
-            <Stat icon={<Layers />} tom="bg-surface-hover text-text-muted" rotulo="Versões" valor={fmtNum(det.versoes.filter((v) => v.chave !== 'N/A').length)} />
+            <StatList icon={<Activity />} tom="bg-accent/15 text-accent-text" rotulo={`Ocorrências (${janela})`} valor={fmtNum(total)}
+              titulo={`Ocorrências por servidor (${janela})`} itens={hosts} total={alcance.hosts} vazio="Os logs não trazem o servidor." />
+            <StatList icon={<Server />} tom="bg-success/12 text-success" rotulo="Ambientes" valor={fmtNum(alcance.ambientes)}
+              titulo={`Ambientes (${janela})`} itens={ambientes} total={alcance.ambientes} vazio="Os logs não trazem o ambiente."
+              onItem={onOpenEnvironment} itemDica="Clique num ambiente para ver os erros dele." />
+            <StatList icon={<Users />} tom="bg-chat/15 text-chat" rotulo="Clientes" valor={fmtNum(alcance.tenants)}
+              titulo={`Clientes (tenants) (${janela})`} itens={tenants} total={alcance.tenants} vazio="Os logs não trazem tenant." />
+            <StatList icon={<Layers />} tom="bg-surface-hover text-text-muted" rotulo="Versões" valor={fmtNum(alcance.versoes)}
+              titulo={`Versões (${janela})`} itens={versoes} total={alcance.versoes} vazio="Os logs não trazem versão." mono />
           </div>
 
           <section className="rounded-lg border border-border bg-surface px-4 pb-3 pt-7"><HourlyBars serie={det.serie} height={90} /></section>
@@ -664,10 +777,10 @@ export function SignatureView({ id, horas, onHoras, config, projects, onOpenChat
           )}
 
           <div className="grid grid-cols-2 gap-6">
-            <Section title="Ambientes"><DistributionList itens={det.ambientes} onClick={onOpenEnvironment} /></Section>
-            <Section title="Versões"><DistributionList itens={det.versoes.filter((v) => v.chave !== 'N/A')} vazio="Os logs não trazem versão." /></Section>
-            <Section title="Servidores"><DistributionList itens={det.hosts} /></Section>
-            <Section title="Clientes (tenants)"><DistributionList itens={det.tenants.filter((t) => t.chave !== 'N/A')} vazio="Os logs não trazem tenant." /></Section>
+            <Section title="Ambientes"><DistributionList itens={ambientes} onClick={onOpenEnvironment} vazio="Os logs não trazem o ambiente." /></Section>
+            <Section title="Versões"><DistributionList itens={versoes} vazio="Os logs não trazem versão." /></Section>
+            <Section title="Servidores"><DistributionList itens={hosts} vazio="Os logs não trazem o servidor." /></Section>
+            <Section title="Clientes (tenants)"><DistributionList itens={tenants} vazio="Os logs não trazem tenant." /></Section>
           </div>
 
           <Section title="Amostras (dados pessoais mascarados)">

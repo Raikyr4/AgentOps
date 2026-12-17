@@ -275,7 +275,7 @@ export function EnvironmentDetail({ env, horas, onHoras, onOpenSignature, onBack
 
           {env.tenants.length > 0 && (
             <Section title="Clientes com erro">
-              <DistributionList itens={env.tenants.map((t) => ({ chave: t.tenant, n: t.n, sub: ago(t.ultima) }))} max={10} />
+              <DistributionList itens={env.tenants.map((t) => ({ chave: t.tenant, rotulo: t.nome ? `${t.nome} · tenant ${t.tenant}` : `Tenant ${t.tenant}`, n: t.n, sub: ago(t.ultima) }))} max={10} />
             </Section>
           )}
 

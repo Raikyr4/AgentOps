@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeSignature, DEFAULT_LOGS_CONFIG, LogStore, panel, retentionCut, signaturePage, withDefaults, type Occurrence } from '../src/core/logs/index.ts';
+import { computeSignature, DEFAULT_LOGS_CONFIG, LogStore, panel, parseCatalog, retentionCut, signatureDetail, signaturePage, tenantNames, withDefaults, type Inventory, type Occurrence } from '../src/core/logs/index.ts';
 import { rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -287,4 +287,54 @@ test('migração v2: categoria gravada, filtro e distribuição no painel, volta
   store.db.prepare(`UPDATE meta SET valor = '0' WHERE chave = 'categoria_regras'`).run();
   store.reclassifyCategories();
   assert.equal(cats()['System.OutOfMemoryException'], 'recurso');
+});
+
+test('clientes de um erro: tenant por ambiente, com o nome do cadastro ou dos logs', () => {
+  const store = new LogStore(':memory:');
+  const ts = new Date(agora.getTime() - 2 * H).toISOString();
+  // o mesmo tenant "1" em dois ambientes é cliente diferente; "007" e "7" são o mesmo tenant
+  for (const [amb, tenant, vezes] of [['MER', '1', 3], ['TRP', '1', 2], ['TRP', '7', 1], ['XYZ', '5', 1]] as const) {
+    for (let i = 0; i < vezes; i++) { const o = occ(ts, 'Acme.PedidoException: falhou', amb, tenant); store.addOccurrence(o, computeSignature(o, EXT), null); }
+  }
+  const id = signaturePage(store, { tipo: 'semana' }, {}, 'frequencia', 1, 25, agora).itens[0]!.id;
+  const det = signatureDetail(store, id, 24, agora)!;
+  assert.deepEqual(det.tenants.map((t) => `${t.ambiente}|${t.chave}|${t.n}`), ['MER|1|3', 'TRP|1|2', 'TRP|7|1', 'XYZ|5|1']);
+
+  const cat = parseCatalog(JSON.stringify({
+    ambientes: [{ id: 'MER', nome: 'Mercado Bom', nomes: ['MER'] }, { id: 'TRP', nome: 'TRP', nomes: ['trp-prod', 'TRP'] }],
+    clientes: [{ ambiente: 'MER', tenant: 1, nome: 'MERCADO BOM ATACADISTA' }, { ambiente: 'trp-prod', tenant: '001', nome: 'TRP LOGÍSTICA' }],
+  }));
+  const inv: Inventory = { em: ts, horas: 24, hosts: [], avisos: [], clientes: [
+    { ambiente: 'TRP', tenant: '007', nome: 'TRP PORTOS', fonte: 'api', primeira: ts, ultima: ts },
+    { ambiente: 'MER', tenant: '1', nome: 'nome dos logs perde para o cadastro', fonte: 'api', primeira: ts, ultima: ts },
+    // outra fonte grava o mesmo ambiente com outro nome (trp-prod) e traz o nome do cliente
+    { ambiente: 'trp-prod', tenant: '9', nome: 'TRP MINERAÇÃO', fonte: 'core', primeira: ts, ultima: ts },
+    { ambiente: 'XYZ', tenant: '9', nome: 'de outro ambiente: não serve', fonte: 'core', primeira: ts, ultima: ts },
+  ] };
+  const nomes = tenantNames(cat, inv, det.tenants.map((t) => ({ ambiente: t.ambiente!, tenant: t.chave })));
+  assert.equal(nomes.get('MER\n1'), 'MERCADO BOM ATACADISTA');
+  assert.equal(nomes.get('TRP\n1'), 'TRP LOGÍSTICA');
+  assert.equal(nomes.get('TRP\n7'), 'TRP PORTOS');
+  assert.ok(!nomes.has('XYZ\n5'));
+  assert.equal(tenantNames(cat, inv, [{ ambiente: 'TRP', tenant: '9' }]).get('TRP\n9'), 'TRP MINERAÇÃO');
+  assert.ok(!tenantNames(cat, inv, [{ ambiente: 'MER', tenant: '9' }]).has('MER\n9'));
+  assert.equal(tenantNames(null, null, [{ ambiente: 'MER', tenant: '1' }]).size, 0);
+  assert.deepEqual(det.alcance, { ambientes: 3, tenants: 4, versoes: 1, hosts: 1 });
+  store.close();
+});
+
+test('alcance de um erro conta todos, mesmo com a lista cortada', () => {
+  const store = new LogStore(':memory:');
+  const ts = new Date(agora.getTime() - 2 * H).toISOString();
+  // 600 clientes em 3 ambientes, mais ocorrências sem tenant (N/A), que não contam
+  for (let i = 0; i < 600; i++) { const o = occ(ts, 'Acme.PedidoException: falhou', `amb${i % 3}`, String(i % 200)); store.addOccurrence(o, computeSignature(o, EXT), null); }
+  const sem = occ(ts, 'Acme.PedidoException: falhou', 'amb0', 'N/A');
+  store.addOccurrence(sem, computeSignature(sem, EXT), null);
+  const id = signaturePage(store, { tipo: 'semana' }, {}, 'frequencia', 1, 25, agora).itens[0]!.id;
+  const det = signatureDetail(store, id, 24, agora)!;
+  assert.equal(det.alcance.tenants, 600);
+  assert.equal(det.alcance.ambientes, 3);
+  assert.equal(det.tenants.length, 500);
+  assert.ok(det.tenants.every((t) => t.chave !== 'N/A' || t.n === 1));
+  store.close();
 });

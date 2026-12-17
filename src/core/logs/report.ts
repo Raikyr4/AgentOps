@@ -88,10 +88,12 @@ export function signatureDetail(store: LogStore, id: string, horas: number, agor
   return {
     assinatura,
     serie: fillHours(store.hourly(ini, { assinatura: id, ...(ambientes ? { ambientes } : {}) }), ini, agora),
-    ambientes: store.distribution(id, 'ambiente', ini, 20, ambientes),
-    versoes: store.distribution(id, 'versao', ini, 20, ambientes),
-    tenants: store.distribution(id, 'tenant', ini, 30, ambientes),
-    hosts: store.distribution(id, 'host', ini, 20, ambientes),
+    // listas para os cards da tela (com busca) e para as distribuições; o alcance conta todos
+    ambientes: store.distribution(id, 'ambiente', ini, 100, ambientes),
+    versoes: store.distribution(id, 'versao', ini, 100, ambientes),
+    tenants: store.distribution(id, 'tenant', ini, 500, ambientes),
+    hosts: store.distribution(id, 'host', ini, 200, ambientes),
+    alcance: store.reach(id, ini, ambientes),
     amostras: store.samples(id, 5, ambientes),
     achados: store.findingsOf(id).filter((f) => noEscopo(f.ambiente)),
   };
@@ -207,9 +209,10 @@ export function signatureBrief(store: LogStore, id: string, horas: number, agora
     `### ${a.tipoRaiz}${a.frames[0] ? ` em ${a.frames[0].metodo}` : ''}`,
     `- Assinatura: ${a.id} (fonte ${a.fonte}); ${total} ocorrências nas últimas ${horas} h; visto pela primeira vez em ${a.primeiraVez.slice(0, 16).replace('T', ' ')} UTC`,
     a.tipo !== a.tipoRaiz ? `- Exceção externa: ${a.tipo}` : '',
+    a.categoria || a.severidade ? `- Classificação: ${[a.categoria && a.categoria !== 'outros' ? `categoria ${CATEGORY_INFO[a.categoria].rotulo.toLowerCase()}` : '', a.severidade ? `severidade ${SEVERITY_LABEL[a.severidade].toLowerCase()}` : ''].filter(Boolean).join(', ')}` : '',
     det.ambientes.length ? `- Ambientes: ${det.ambientes.slice(0, 8).map((x) => `${x.chave} (${x.n})`).join(', ')}` : '',
     det.versoes.length ? `- Versões: ${det.versoes.slice(0, 5).map((x) => `${x.chave} (${x.n})`).join(', ')}` : '',
-    det.tenants.length ? `- Clientes afetados: ${det.tenants.length}` : '',
+    det.alcance.tenants ? `- Clientes afetados: ${det.alcance.tenants}` : '',
     det.serie.length ? `- Última ocorrência: ${fmtHora([...det.serie].reverse().find((x) => x.n > 0)?.hora ?? det.serie.at(-1)!.hora)}` : '',
     ...det.achados.filter((f) => f.status !== 'ignorado').slice(0, 2).flatMap((f) => findingLines(f, ambientes)),
     a.frames.length ? ['- Código próprio no stack:', ...a.frames.map((f) => `  - ${f.metodo}${f.arquivo ? ` (${f.arquivo}${f.linha ? `:${f.linha}` : ''})` : ''}`)].join('\n') : `- Mensagem normalizada: ${a.mensagemNormalizada}`,

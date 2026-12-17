@@ -171,6 +171,41 @@ export function logEnvironmentLabels(catalogo: Catalog | null | undefined, nomes
   return out;
 }
 
+/** Tenant para comparar: número sem zeros à esquerda; texto em minúsculas. */
+const tenantChave = (t: string) => (/^\d+$/.test(t.trim()) ? String(Number(t.trim())) : t.trim().toLowerCase());
+
+/**
+ * Nome do cliente de cada par ambiente (nome nos logs) + tenant: primeiro o cadastro, depois o nome
+ * que os próprios logs trazem (inventário), também de outro nome do mesmo ambiente no cadastro.
+ * Chave do mapa: `ambiente\ntenant`, como vieram nos pares.
+ */
+export function tenantNames(
+  catalogo: Catalog | null | undefined, inventario: Inventory | null | undefined, pares: { ambiente: string; tenant: string }[],
+): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const { ambiente, tenant } of pares) {
+    if (!ambiente || !tenant || tenant === 'N/A') continue;
+    const k = ambiente.toLowerCase();
+    const t = tenantChave(tenant);
+    // ids e nomes do cadastro que correspondem a esse nome de ambiente dos logs
+    const ids = new Set([k]);
+    for (const a of catalogo?.ambientes ?? []) {
+      if (a.id.toLowerCase() === k || a.nomes.some((n) => n.toLowerCase() === k)) {
+        ids.add(a.id.toLowerCase());
+        for (const n of a.nomes) ids.add(n.toLowerCase());
+      }
+    }
+    const doCadastro = catalogo?.clientes.find((c) => c.tenant && tenantChave(c.tenant) === t && ids.has(c.ambiente.toLowerCase()));
+    // nos logs: o mesmo nome de ambiente primeiro, depois os outros nomes do mesmo ambiente do cadastro
+    // (uma fonte pode gravar o nome do cliente e a outra só o tenant)
+    const doTenant = inventario?.clientes?.filter((c) => c.nome && c.tenant && tenantChave(c.tenant) === t) ?? [];
+    const dosLogs = doTenant.find((c) => c.ambiente.toLowerCase() === k) ?? doTenant.find((c) => ids.has(c.ambiente.toLowerCase()));
+    const nome = doCadastro?.nome || dosLogs?.nome;
+    if (nome) out.set(`${ambiente}\n${tenant}`, nome);
+  }
+  return out;
+}
+
 // ---------- visão ----------
 
 /** Primeiros três números da versão: 2026.3.0.15 -> 2026.3.0. */
