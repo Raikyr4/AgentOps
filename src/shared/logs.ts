@@ -4,6 +4,9 @@
 // URL, índices e nomes de campo são cadastrados por quem usa, nos dados locais.
 // A senha fica no cofre do sistema (safeStorage), nunca aqui.
 
+import type { LogPeriod, ResolvedPeriod } from './period.ts';
+import type { Severity } from './severity.ts';
+
 /** Um documento de erro já achatado. */
 export interface Occurrence {
   docId: string;
@@ -162,6 +165,58 @@ export interface LogsConfig {
    * define a versão do ambiente. Tipo `ignorar` tira o servidor da conta. Vazio: sem tipos.
    */
   tiposServidor: string;
+  /** Quanto tempo os dados ficam no logs.db e quando a limpeza automática roda. */
+  retencao: RetentionConfig;
+}
+
+export interface RetentionConfig {
+  /** Dias mantidos (contados do começo do dia, no fuso de São Paulo). */
+  dias: number;
+  /** Limpeza automática ligada. */
+  automatica: boolean;
+  /** Intervalo entre limpezas automáticas, em horas. */
+  aCadaHoras: number;
+}
+
+/** 45 dias: o mesmo prazo fixo de antes, então atualizar o app não apaga nada. */
+export const RETENCAO_PADRAO: RetentionConfig = { dias: 45, automatica: true, aCadaHoras: 24 };
+/** Os detectores comparam com até 7 dias de histórico (pico e novidade): menos que isso os deixa cegos. */
+export const RETENCAO_MIN_DIAS = 7;
+export const RETENCAO_MAX_DIAS = 365;
+export const RETENCAO_INTERVALOS = [6, 12, 24, 48, 168];
+
+export interface CleanupRun {
+  id: number;
+  origem: 'auto' | 'manual';
+  inicio: string;
+  fim?: string;
+  /** Hora UTC (AAAA-MM-DDTHH): o que era anterior a ela foi apagado. */
+  corte: string;
+  /** Linhas apagadas (contagens por hora, amostras e tipos de erro). */
+  removidos: number;
+  /** Linhas apagadas por tabela. */
+  detalhe: Record<string, number>;
+  erro?: string;
+}
+
+export interface RetentionPreview {
+  dias: number;
+  /** Hora UTC do corte. */
+  corte: string;
+  /** Ocorrências (soma das contagens) que serão apagadas. */
+  ocorrencias: number;
+  linhas: number;
+  /** Tipos de erro que somem por completo. */
+  assinaturas: number;
+  amostras: number;
+  /** Hora UTC do dado mais antigo que será apagado. */
+  desde?: string;
+}
+
+export interface RetentionState {
+  limpando: boolean;
+  proximaEm?: string;
+  historico: CleanupRun[];
 }
 
 export const DEFAULT_FIELDS: FieldMap = {
@@ -215,6 +270,7 @@ export const DEFAULT_LOGS_CONFIG: LogsConfig = {
   },
   ruido: [],
   tiposServidor: '',
+  retencao: RETENCAO_PADRAO,
 };
 
 /** Mescla o que foi salvo sobre o padrão (chaves novas do padrão entram sozinhas). */
@@ -227,6 +283,7 @@ export function withDefaults(c: Partial<LogsConfig> | undefined): LogsConfig {
     filtro: { ...DEFAULT_COLLECT_FILTER, ...c?.filtro },
     fontes: c?.fontes ?? [],
     ruido: c?.ruido ?? [],
+    retencao: { ...RETENCAO_PADRAO, ...c?.retencao },
   };
 }
 
@@ -280,6 +337,8 @@ export interface SignatureSummary {
   hosts: number;
   primeiraVez: string;
   ultimaHora: string;
+  /** Severidade derivada (nível do log, tipo e mensagem); ausente nas listas antigas. */
+  severidade?: Severity;
 }
 
 export interface CollectRun {
@@ -330,6 +389,9 @@ export interface LogsState {
 
 /** Filtros da tela de Logs, aplicados no banco local (sem consultar o Kibana de novo). */
 export interface LogsFilter {
+  severidade?: Severity;
+  /** Clique no mapa de calor: dia da semana (0 = domingo) e hora local. */
+  celula?: { semana: number; hora: number };
   /** Busca no tipo da exceção, na mensagem, nos métodos e arquivos do stack ou no id da assinatura. */
   texto?: string;
   ambiente?: string;
@@ -366,6 +428,52 @@ export interface RadarStatus {
   ligados: DetectorId[];
   esperando: DetectorId[];
 }
+
+/** Painel de logs por período: tudo agregado no processo principal. */
+export interface LogsPanel {
+  estado: LogsState;
+  radar?: RadarStatus;
+  periodo: ResolvedPeriod;
+  filtro: LogsFilter;
+  opcoes: LogsFilterOptions;
+  kpis: {
+    ocorrencias: number;
+    ocorrenciasAnterior: number;
+    assinaturas: number;
+    assinaturasAnterior: number;
+    /** Tipos de erro vistos pela primeira vez no período. */
+    novas: number;
+    novasAnterior: number;
+    ambientes: number;
+    /** Ambiente + tenant distintos. */
+    clientes: number;
+    /** Média de ocorrências por hora decorrida do período. */
+    porHora: number;
+    suprimidos: number;
+  };
+  /** `hora`: `t` é a hora UTC (AAAA-MM-DDTHH); `dia`: `t` é o dia local (AAAA-MM-DD). */
+  granularidade: 'hora' | 'dia';
+  serie: ({ t: string } & Record<Severity, number>)[];
+  porSeveridade: { severidade: Severity; n: number; assinaturas: number }[];
+  porAmbiente: { chave: string; rotulo?: string; n: number; assinaturas: number }[];
+  /** [dia da semana 0 = domingo][hora local 0-23]. */
+  heatmap: number[][];
+  achados: StoredFinding[];
+  ruido: { regra: string; motivo: string; n: number }[];
+  avisos: string[];
+  /** O rollup diário já cobre o período (antes disso as consultas usam a tabela por hora, mais lenta). */
+  rollupCompleto: boolean;
+}
+
+export interface SignaturePage {
+  itens: SignatureSummary[];
+  total: number;
+  pagina: number;
+  porPagina: number;
+  ordem: 'frequencia' | 'impacto';
+}
+
+export type { LogPeriod, ResolvedPeriod };
 
 export interface LogsOverview {
   estado: LogsState;

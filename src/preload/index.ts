@@ -20,6 +20,7 @@ const METODOS = [
   'logsConfig', 'saveLogsConfig', 'testLogs', 'detectLogFields', 'collectLogs', 'stopCollectLogs', 'analyzeLogs', 'logsOverview',
   'logSignature', 'logEnvironments', 'logInventory', 'refreshInventory', 'logClients', 'importCatalog', 'clearCatalog', 'environmentSignatures', 'setFindingStatus', 'silenceSignature', 'removeNoiseRule',
   'investigateLog', 'createBugTeam', 'logsBriefPreview', 'logsEnvironmentOptions',
+  'logsPanel', 'logsSignaturePage', 'logsRetentionState', 'logsRetentionPreview', 'logsCleanupNow',
   'sonarConfig', 'saveSonarConfig', 'testSonar', 'sonarRemoteProjects', 'syncSonar', 'stopSyncSonar', 'sonarOverview', 'sonarProject',
   'sonarBriefPreview', 'investigateSonar', 'sonarIssueUrl',
 ] as const;

@@ -19,8 +19,9 @@ import type { Runner } from '../core/runner.ts';
 import {
   agentBrief, environmentOptions, checkNoiseRule, checkQuery, hasCollectFilter, clientsView, logEnvironmentLabels, collect, connection, detect, environments, errorQuery, fetchInventory, indicesFor, LogStore,
   mergeInventory, Noise, overview, parseCatalog, parseServerTypes, sampleDocument, sanitize, search, signatureBrief, signatureDetail,
-  suggestFields, whoAmI, withDefaults,
-  type Catalog, type FindingStatus, type Inventory, type InventoryClient, type InventoryHost, type InventoryState, type LogsConfig,
+  suggestFields, whoAmI, withDefaults, panel, signaturePage, retentionCut,
+  RETENCAO_MAX_DIAS, RETENCAO_MIN_DIAS, RETENCAO_PADRAO,
+  type Catalog, type LogPeriod, type RetentionPreview, type RetentionState, type FindingStatus, type Inventory, type InventoryClient, type InventoryHost, type InventoryState, type LogsConfig,
   type LogsFilter, type LogsState, type NoiseRule, type RadarStatus, type CollectProgress,
 } from '../core/logs/index.ts';
 import type { WorkerMessage } from './logs-worker.ts';
@@ -35,8 +36,9 @@ const INVENTARIO = 'logs:inventario';
 /** Cadastro local de ambientes e clientes (importado pela tela de Clientes). */
 const CATALOGO = 'logs:catalogo';
 const SEGREDO = 'kibana';
-const RETENCAO_DIAS = 45;
 const MIN = 60e3;
+const H = 3600e3;
+
 
 type Alvo = { tipo: 'agente' | 'workflow'; nome: string; pasta?: string } | { tipo: 'direto'; motor: 'claude' | 'codex' };
 
@@ -63,6 +65,8 @@ export function logsModule(deps: {
   let avisos: string[] = [];
   let radar: RadarStatus | undefined;
   let timer: NodeJS.Timeout | undefined;
+  let limpando: Promise<unknown> | undefined;
+  let rollupTimer: NodeJS.Timeout | undefined;
 
   const cfg = (): LogsConfig => withDefaults(store.getSetting<Partial<LogsConfig>>(KEY));
   const inventario = (): Inventory | null => store.getSetting<Inventory>(INVENTARIO) ?? null;
@@ -234,7 +238,6 @@ export function logsModule(deps: {
       logs.finishRun(id, new Date().toISOString(), { documentos: r.documentos, suprimidos: r.suprimidos, novas: r.novas, ...(r.avisos.length ? { erro: r.avisos.join(' ') } : {}) });
       const novos = analisar(c);
       if (origem === 'auto') avisar(novos);
-      logs.prune(new Date(Date.now() - RETENCAO_DIAS * 24 * 3600e3).toISOString().slice(0, 13));
     } catch (e) {
       logs.finishRun(id, new Date().toISOString(), { erro: (e as Error).message });
       // a coleta falhou (VPN, senha): o radar continua valendo até onde há dados
@@ -248,12 +251,53 @@ export function logsModule(deps: {
     return estado();
   }
 
+  /** Próxima limpeza automática (ms), ou undefined com a limpeza desligada. */
+  function proximaLimpeza(c = cfg()): number | undefined {
+    if (!c.retencao.automatica) return undefined;
+    const ultima = logs.cleanupRuns(1)[0];
+    return Math.max(Date.now(), ultima ? Date.parse(ultima.inicio) + c.retencao.aCadaHoras * H : 0);
+  }
+
+  /** Limpeza da retenção em lotes (não trava o banco nem a janela). Uma por vez. */
+  function limpar(origem: 'auto' | 'manual') {
+    if (!limpando) {
+      const corte = retentionCut(cfg().retencao.dias);
+      limpando = logs.cleanup(corte, { origem })
+        .then((r) => { console.log(`[logs] limpeza ${origem}: ${r.removidos} linhas antes de ${corte}`); return r; })
+        .finally(() => { limpando = undefined; deps.notify(); });
+      deps.notify();
+    }
+    return limpando;
+  }
+
+  function estadoRetencao(): RetentionState {
+    const prox = limpando ? undefined : proximaLimpeza();
+    return { limpando: !!limpando, ...(prox ? { proximaEm: new Date(prox).toISOString() } : {}), historico: logs.cleanupRuns(10) };
+  }
+
+  /** Monta o rollup diário que a migração deixou pendente, um dia por vez, sem disputar com a coleta. */
+  function montarRollup() {
+    if (rollupTimer) clearTimeout(rollupTimer);
+    rollupTimer = setTimeout(() => {
+      if (coletando || limpando) return montarRollup();
+      let dia: string | undefined;
+      try { dia = logs.backfillRollupStep(); } catch (e) { console.warn(`[logs] rollup: ${(e as Error).message}`); }
+      if (dia) { rollupTimer = setTimeout(montarRollup, 0); return; }
+      rollupTimer = undefined;
+      deps.notify();
+    }, coletando || limpando ? 30_000 : 200);
+    rollupTimer.unref?.();
+  }
+
   function agendar() {
     if (timer) clearInterval(timer);
-    // Confere a cada minuto: o intervalo vale a partir do fim da última coleta.
+    // Confere a cada minuto: o intervalo vale a partir do fim da última coleta (e da última limpeza).
     timer = setInterval(() => {
-      const prox = proxima(cfg());
+      const c = cfg();
+      const prox = proxima(c);
       if (prox && prox <= Date.now() && !coletando) void coletar('auto');
+      const limpeza = proximaLimpeza(c);
+      if (limpeza && limpeza <= Date.now() && !coletando && !limpando) void limpar('auto').catch((e) => console.warn(`[logs] limpeza: ${(e as Error).message}`));
     }, MIN);
     timer.unref?.();
   }
@@ -280,6 +324,15 @@ export function logsModule(deps: {
     c.framesExternos = c.framesExternos.map((n) => n.trim()).filter(Boolean);
     c.coletarACadaMin = Math.max(0, Math.min(Math.round(c.coletarACadaMin), 24 * 60));
     c.horasPrimeiraColeta = Math.max(1, Math.min(Math.round(c.horasPrimeiraColeta), 24 * 30));
+    const dias = Math.round(Number(c.retencao.dias));
+    if (!Number.isFinite(dias) || dias < RETENCAO_MIN_DIAS || dias > RETENCAO_MAX_DIAS) {
+      throw new Error(`A retenção vai de ${RETENCAO_MIN_DIAS} a ${RETENCAO_MAX_DIAS} dias (os detectores precisam de uma semana de histórico).`);
+    }
+    c.retencao = {
+      dias,
+      automatica: c.retencao.automatica !== false,
+      aCadaHoras: Math.max(1, Math.min(Math.round(Number(c.retencao.aCadaHoras) || RETENCAO_PADRAO.aCadaHoras), 24 * 7)),
+    };
     c.filtro = {
       modoAmbientes: c.filtro.modoAmbientes === 'somente' ? 'somente' : 'excluir',
       ambientes: [...new Set((c.filtro.ambientes ?? []).map((a) => String(a).trim()).filter(Boolean))].slice(0, 200),
@@ -363,6 +416,7 @@ export function logsModule(deps: {
   return {
     start() {
       agendar();
+      montarRollup();
       // o radar já abre explicado (a última análise só existia na memória da sessão anterior)
       if (configurado()) { try { analisar(); } catch { /* best-effort */ } }
       // Se a última coleta já venceu (app ficou fechado), coleta logo depois de abrir.
@@ -373,6 +427,7 @@ export function logsModule(deps: {
     },
     stop() {
       if (timer) clearInterval(timer);
+      if (rollupTimer) clearTimeout(rollupTimer);
       coletando?.abort();
       logs.close();
     },
@@ -433,6 +488,23 @@ export function logsModule(deps: {
         for (const a of o.opcoes.ambientes) { const r = rotulos.get(a.chave); if (r) a.rotulo = r; }
         return o;
       },
+      logsPanel: (periodo: LogPeriod, filtro?: LogsFilter) => {
+        const o = panel(logs, cfg(), estado(), periodo, filtro ?? {}, avisos, new Date());
+        if (radar) o.radar = radar;
+        const rotulos = logEnvironmentLabels(catalogo(), [...new Set([...o.opcoes.ambientes, ...o.porAmbiente].map((a) => a.chave))]);
+        for (const a of o.opcoes.ambientes) { const r = rotulos.get(a.chave); if (r) a.rotulo = r; }
+        for (const a of o.porAmbiente) { const r = rotulos.get(a.chave); if (r) a.rotulo = r; }
+        return o;
+      },
+      logsSignaturePage: (periodo: LogPeriod, filtro: LogsFilter | undefined, ordem: string, pagina: number, porPagina: number) =>
+        signaturePage(logs, periodo, filtro ?? {}, ordem, pagina, porPagina),
+      logsRetentionState: () => estadoRetencao(),
+      logsRetentionPreview: (dias: number): RetentionPreview => {
+        const d = Math.max(RETENCAO_MIN_DIAS, Math.min(Math.round(Number(dias) || RETENCAO_PADRAO.dias), RETENCAO_MAX_DIAS));
+        const corte = retentionCut(d);
+        return { dias: d, corte, ...logs.retentionPreview(corte) };
+      },
+      logsCleanupNow: async () => { await limpar('manual'); return estadoRetencao(); },
       logSignature: (id: string, horas: number) => signatureDetail(logs, String(id), clampHoras(horas)),
       logEnvironments: (horas: number) => environments(logs, cfg(), clampHoras(horas), new Date(), inventario()),
       logInventory: () => estadoInventario(),

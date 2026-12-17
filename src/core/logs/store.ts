@@ -5,7 +5,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
-import type { CollectRun, Finding, FindingStatus, Frame, Occurrence, Sample, Signature, SignatureSummary, StoredFinding, StoredSignature } from './types.ts';
+import { addDays, localDayOfUtcHour, localHourStart, localOfUtcHour, type TimeRange } from '../../shared/period.ts';
+import { classifySeverity, severityOf, severityRank, type Severity } from '../../shared/severity.ts';
+import type { CleanupRun, CollectRun, Finding, FindingStatus, Frame, Occurrence, Sample, Signature, SignatureSummary, StoredFinding, StoredSignature } from './types.ts';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS assinaturas (
@@ -79,6 +81,92 @@ CREATE TABLE IF NOT EXISTS coletas (
 `;
 
 export const hourOf = (iso: string) => iso.slice(0, 13);
+const horaUtc = (ms: number) => new Date(ms).toISOString().slice(0, 13);
+/** Primeira hora UTC (AAAA-MM-DDTHH) do dia local. */
+export const dayStartHour = (dia: string) => horaUtc(localHourStart(dia));
+
+/** Hora UTC do corte da retenção: ficam o dia de hoje e os `dias - 1` anteriores (dias inteiros, no fuso de São Paulo). */
+export function retentionCut(dias: number, agora = new Date()): string {
+  return dayStartHour(addDays(localOfUtcHour(horaUtc(agora.getTime())).dia, -(dias - 1)));
+}
+
+/**
+ * Migrações do logs.db, numeradas pelo `PRAGMA user_version`. Cada uma tem a volta (`down`):
+ * descer de versão nunca apaga dado coletado, só o que é derivado (rollup, severidade, índices)
+ * e o histórico das limpezas.
+ */
+interface Migration { versao: number; descricao: string; up: (db: DatabaseSync) => void; down: (db: DatabaseSync) => void }
+
+const RECRIAR_INDICES_V0 = `
+CREATE INDEX IF NOT EXISTS ix_contagens_hora ON contagens(hora);
+CREATE INDEX IF NOT EXISTS ix_contagens_ambiente ON contagens(ambiente, hora);`;
+
+/** `rollup_desde`: o rollup vale para os dias a partir deste. */
+const ROLLUP_COMPLETO = '0000-00-00';
+const ROLLUP_NENHUM = '9999-99-99';
+
+export const MIGRACOES: Migration[] = [
+  {
+    versao: 1,
+    descricao: 'rollup diário (dia de São Paulo), severidade das assinaturas, índices de cobertura e registro das limpezas',
+    up(db) {
+      db.exec(`
+        ALTER TABLE assinaturas ADD COLUMN severidade INTEGER NOT NULL DEFAULT 1;
+        CREATE INDEX IF NOT EXISTS ix_assinaturas_severidade ON assinaturas(severidade);
+        CREATE INDEX IF NOT EXISTS ix_assinaturas_tipo ON assinaturas(tipo_raiz);
+        -- mesma contagem somada por dia local: períodos de dias inteiros leem daqui (bem menos linhas)
+        CREATE TABLE IF NOT EXISTS contagens_dia (
+          assinatura TEXT NOT NULL,
+          dia TEXT NOT NULL,           -- AAAA-MM-DD (America/Sao_Paulo)
+          ambiente TEXT NOT NULL,
+          tenant TEXT NOT NULL,
+          versao TEXT NOT NULL,
+          host TEXT NOT NULL,
+          n INTEGER NOT NULL,
+          PRIMARY KEY (dia, assinatura, ambiente, tenant, versao, host)
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS ix_dia_ambiente ON contagens_dia(ambiente, dia);
+        CREATE INDEX IF NOT EXISTS ix_dia_assinatura ON contagens_dia(assinatura, dia);
+        -- índices de cobertura: série por hora, mapa de calor e filtro por ambiente sem ler a tabela
+        DROP INDEX IF EXISTS ix_contagens_hora;
+        DROP INDEX IF EXISTS ix_contagens_ambiente;
+        CREATE INDEX IF NOT EXISTS ix_contagens_hora_n ON contagens(hora, assinatura, n);
+        CREATE INDEX IF NOT EXISTS ix_contagens_ambiente_n ON contagens(ambiente, hora, assinatura, n);
+        CREATE TABLE IF NOT EXISTS meta (chave TEXT PRIMARY KEY, valor TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS limpezas (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          origem TEXT NOT NULL,
+          inicio TEXT NOT NULL,
+          fim TEXT,
+          corte TEXT NOT NULL,
+          removidos INTEGER NOT NULL DEFAULT 0,
+          detalhe TEXT NOT NULL DEFAULT '{}',
+          erro TEXT
+        );`);
+      // severidade das assinaturas já coletadas (sem o nível do log, que não ficou guardado)
+      const upd = db.prepare('UPDATE assinaturas SET severidade = ? WHERE id = ?');
+      for (const r of db.prepare('SELECT id, tipo_raiz, mensagem_norm FROM assinaturas').all() as { id: string; tipo_raiz: string; mensagem_norm: string }[]) {
+        upd.run(severityRank(classifySeverity({ tipo: r.tipo_raiz, mensagem: r.mensagem_norm })), r.id);
+      }
+      // com contagens antigas, o rollup é montado aos poucos (do dia mais novo para trás) por `backfillRollupStep`
+      const temDados = !!db.prepare('SELECT 1 FROM contagens LIMIT 1').get();
+      db.prepare('INSERT OR REPLACE INTO meta(chave, valor) VALUES (?, ?)').run('rollup_desde', temDados ? ROLLUP_NENHUM : ROLLUP_COMPLETO);
+    },
+    down(db) {
+      db.exec(`
+        DROP TABLE IF EXISTS contagens_dia;
+        DROP TABLE IF EXISTS meta;
+        DROP TABLE IF EXISTS limpezas;
+        DROP INDEX IF EXISTS ix_contagens_hora_n;
+        DROP INDEX IF EXISTS ix_contagens_ambiente_n;
+        DROP INDEX IF EXISTS ix_assinaturas_severidade;
+        DROP INDEX IF EXISTS ix_assinaturas_tipo;
+        ${RECRIAR_INDICES_V0}
+        ALTER TABLE assinaturas DROP COLUMN severidade;`);
+    },
+  },
+];
+export const LOGS_SCHEMA_VERSION = MIGRACOES.at(-1)!.versao;
 
 export interface CountRow {
   assinatura: string;
@@ -134,7 +222,71 @@ export class LogStore {
     this.db.exec('PRAGMA journal_mode = WAL;');
     // a coleta grava numa thread à parte com outra conexão: quem chega no meio espera em vez de falhar
     this.db.exec('PRAGMA busy_timeout = 15000;');
-    this.db.exec(SCHEMA);
+    if (this.schemaVersion() === 0) this.db.exec(SCHEMA);
+    this.migrateTo(LOGS_SCHEMA_VERSION);
+  }
+
+  schemaVersion(): number {
+    return Number((this.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
+  }
+
+  /** Sobe ou desce o esquema até a versão dada, uma migração por transação. */
+  migrateTo(alvo: number) {
+    for (;;) {
+      const atual = this.schemaVersion();
+      if (atual === alvo) return;
+      const subir = atual < alvo;
+      const m = MIGRACOES.find((x) => x.versao === (subir ? atual + 1 : atual));
+      if (!m) throw new Error(`Migração ${subir ? atual + 1 : atual} do banco de logs não existe.`);
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        // outra conexão (a thread da coleta) pode ter migrado enquanto esperávamos a trava
+        if (this.schemaVersion() === atual) {
+          if (subir) m.up(this.db); else m.down(this.db);
+          this.db.exec(`PRAGMA user_version = ${subir ? m.versao : m.versao - 1}`);
+        }
+        this.db.exec('COMMIT');
+      } catch (e) {
+        this.db.exec('ROLLBACK');
+        throw e;
+      }
+      this.cache.clear();
+    }
+  }
+
+  private meta(chave: string): string | undefined {
+    return (this.db.prepare('SELECT valor FROM meta WHERE chave = ?').get(chave) as { valor: string } | undefined)?.valor;
+  }
+
+  private setMeta(chave: string, valor: string) {
+    this.db.prepare('INSERT OR REPLACE INTO meta(chave, valor) VALUES (?, ?)').run(chave, valor);
+  }
+
+  /** Primeiro dia (local) que o rollup diário já cobre. */
+  rollupFrom(): string {
+    return this.meta('rollup_desde') ?? ROLLUP_COMPLETO;
+  }
+
+  /**
+   * Monta o rollup de um dia (o mais novo que falta), numa transação: apaga o dia no rollup e
+   * soma de novo da tabela por hora. Refazer é seguro (a coleta grava as duas tabelas juntas).
+   * Devolve o dia montado, ou undefined quando o rollup já cobre tudo.
+   */
+  backfillRollupStep(): string | undefined {
+    const desde = this.rollupFrom();
+    if (desde === ROLLUP_COMPLETO) return undefined;
+    const limite = desde === ROLLUP_NENHUM ? '9999' : dayStartHour(desde);
+    const max = (this.db.prepare('SELECT MAX(hora) AS h FROM contagens WHERE hora < ?').get(limite) as { h: string | null }).h;
+    if (!max) { this.setMeta('rollup_desde', ROLLUP_COMPLETO); return undefined; }
+    const dia = localDayOfUtcHour(max);
+    this.transaction(() => {
+      this.db.prepare('DELETE FROM contagens_dia WHERE dia = ?').run(dia);
+      this.db.prepare(`INSERT INTO contagens_dia(dia, assinatura, ambiente, tenant, versao, host, n)
+        SELECT ?, assinatura, ambiente, tenant, versao, host, SUM(n) FROM contagens WHERE hora >= ? AND hora < ?
+        GROUP BY assinatura, ambiente, tenant, versao, host`).run(dia, dayStartHour(dia), dayStartHour(addDays(dia, 1)));
+      this.setMeta('rollup_desde', dia);
+    });
+    return dia;
   }
 
   close() {
@@ -186,6 +338,7 @@ export class LogStore {
       const ids = (this.db.prepare('SELECT id FROM assinaturas WHERE fonte = ?').all(fonte) as { id: string }[]).map((r) => r.id);
       const del = (sql: string) => { const st = this.db.prepare(sql); for (const id of ids) st.run(id); };
       del('DELETE FROM contagens WHERE assinatura = ?');
+      del('DELETE FROM contagens_dia WHERE assinatura = ?');
       del('DELETE FROM amostras WHERE assinatura = ?');
       del('DELETE FROM achados WHERE assinatura = ?');
       this.db.prepare('DELETE FROM assinaturas WHERE fonte = ?').run(fonte);
@@ -197,6 +350,7 @@ export class LogStore {
   prune(antesHora: string) {
     this.transaction(() => {
       this.db.prepare('DELETE FROM contagens WHERE hora < ?').run(antesHora);
+      this.db.prepare('DELETE FROM contagens_dia WHERE dia < ?').run(localDayOfUtcHour(antesHora));
       this.db.prepare('DELETE FROM ruido WHERE hora < ?').run(antesHora);
       this.db.prepare('DELETE FROM amostras WHERE ts < ?').run(antesHora);
       this.db.prepare('DELETE FROM assinaturas WHERE id NOT IN (SELECT DISTINCT assinatura FROM contagens)').run();
@@ -206,17 +360,35 @@ export class LogStore {
   }
 
   // ---------- ingestão ----------
+  /** Severidade por assinatura e nível (a classificação roda uma vez por par). */
+  private sevCache = new Map<string, number>();
+  private severityFor(o: Occurrence, a: Signature): number {
+    const k = `${a.id}|${o.nivel ?? ''}`;
+    let r = this.sevCache.get(k);
+    if (r === undefined) {
+      r = severityRank(classifySeverity({ nivel: o.nivel, tipo: a.tipoRaiz, mensagem: a.mensagemNormalizada }));
+      if (this.sevCache.size > 50_000) this.sevCache.clear();
+      this.sevCache.set(k, r);
+    }
+    return r;
+  }
+
   addOccurrence(o: Occurrence, a: Signature, amostra: string | null) {
-    this.st(`INSERT INTO assinaturas(id, fonte, tipo, tipo_raiz, base, chave, frames, mensagem_norm, primeira_vez, ultima_vez, total)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+    this.st(`INSERT INTO assinaturas(id, fonte, tipo, tipo_raiz, base, chave, frames, mensagem_norm, primeira_vez, ultima_vez, total, severidade)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
       ON CONFLICT(id) DO UPDATE SET
         total = total + 1,
         primeira_vez = MIN(primeira_vez, excluded.primeira_vez),
-        ultima_vez = MAX(ultima_vez, excluded.ultima_vez)`)
-      .run(a.id, a.fonte, a.tipo, a.tipoRaiz, a.base, a.chave, JSON.stringify(a.frames), a.mensagemNormalizada, o.ts, o.ts);
+        ultima_vez = MAX(ultima_vez, excluded.ultima_vez),
+        severidade = MAX(severidade, excluded.severidade)`)
+      .run(a.id, a.fonte, a.tipo, a.tipoRaiz, a.base, a.chave, JSON.stringify(a.frames), a.mensagemNormalizada, o.ts, o.ts, this.severityFor(o, a));
+    const hora = hourOf(o.ts);
     this.st(`INSERT INTO contagens(assinatura, hora, ambiente, tenant, versao, host, n) VALUES (?, ?, ?, ?, ?, ?, 1)
       ON CONFLICT DO UPDATE SET n = n + 1`)
-      .run(a.id, hourOf(o.ts), o.ambiente, o.tenant, o.versao, o.host);
+      .run(a.id, hora, o.ambiente, o.tenant, o.versao, o.host);
+    this.st(`INSERT INTO contagens_dia(assinatura, dia, ambiente, tenant, versao, host, n) VALUES (?, ?, ?, ?, ?, ?, 1)
+      ON CONFLICT DO UPDATE SET n = n + 1`)
+      .run(a.id, localDayOfUtcHour(hora), o.ambiente, o.tenant, o.versao, o.host);
     if (amostra != null) {
       this.st(`INSERT OR IGNORE INTO amostras(doc_id, assinatura, ts, ambiente, tenant, versao, host, processo, mensagem)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
@@ -399,6 +571,145 @@ export class LogStore {
     return [...mapa.values()].sort((a, b) => b.assinaturas - a.assinaturas || b.n - a.n).slice(0, limite);
   }
 
+  // ---------- painel por período (rollup diário + trechos por hora) ----------
+  /** Totais da faixa: ocorrências, tipos de erro, ambientes e clientes (ambiente + tenant). */
+  rangeTotals(r: TimeRange, f: SignatureFilter = {}) {
+    const q = rangeSql(r, f);
+    const row = this.db.prepare(`SELECT COALESCE(SUM(c.n), 0) AS n, COUNT(DISTINCT c.assinatura) AS assinaturas, COUNT(DISTINCT c.ambiente) AS ambientes,
+        COUNT(DISTINCT CASE WHEN c.tenant <> 'N/A' THEN c.ambiente || '|' || c.tenant END) AS clientes
+      FROM ${q.from} ${q.join ? 'JOIN assinaturas a ON a.id = c.assinatura' : ''} ${where(q)}`).get(...q.args, ...q.whereArgs) as Record<string, number>;
+    return { n: Number(row.n), assinaturas: Number(row.assinaturas), ambientes: Number(row.ambientes), clientes: Number(row.clientes) };
+  }
+
+  /** Uma página de assinaturas da faixa, por frequência ou por impacto, com o total para paginar. */
+  rangeSignatures(r: TimeRange, f: SignatureFilter, opts: { ordem: 'frequencia' | 'impacto'; limite: number; offset: number }) {
+    const q = rangeSql(r, f);
+    const ordem = opts.ordem === 'impacto'
+      ? '(a.severidade + 1) * (x.ambientes + x.tenants) DESC, x.n DESC, x.id'
+      : 'x.n DESC, x.id';
+    const rows = this.db.prepare(`SELECT x.*, a.tipo_raiz AS tipo, a.frames, a.mensagem_norm AS mensagem, a.fonte, a.base, a.primeira_vez AS primeiraVez,
+        a.ultima_vez AS ultimaVez, a.severidade
+      FROM (SELECT c.assinatura AS id, SUM(c.n) AS n, COUNT(DISTINCT c.ambiente) AS ambientes,
+          COUNT(DISTINCT CASE WHEN c.tenant <> 'N/A' THEN c.ambiente || '|' || c.tenant END) AS tenants, COUNT(DISTINCT c.host) AS hosts
+        FROM ${q.from} ${q.join ? 'JOIN assinaturas a ON a.id = c.assinatura' : ''} ${where(q)} GROUP BY c.assinatura) x
+      JOIN assinaturas a ON a.id = x.id
+      ORDER BY ${ordem} LIMIT ? OFFSET ?`).all(...q.args, ...q.whereArgs, opts.limite, opts.offset) as Record<string, unknown>[];
+    return rows.map((row) => ({ ...toSummary({ ...row, ultima: String(row.ultimaVez ?? '').slice(0, 13) }), severidade: severityOf(Number(row.severidade)) }));
+  }
+
+  /** Soma de uma dimensão na faixa (ambiente, versão, tenant, servidor ou fonte), da maior. */
+  rangeBy(r: TimeRange, campo: 'ambiente' | 'versao' | 'tenant' | 'host' | 'fonte' | 'severidade', f: SignatureFilter = {}, limite = 300) {
+    const q = rangeSql(r, f);
+    const porAssinatura = campo === 'fonte' || campo === 'severidade';
+    const col = porAssinatura ? `a.${campo}` : `c.${campo}`;
+    const w = [...q.where, ...(porAssinatura ? [] : [`c.${campo} <> 'N/A'`])];
+    const rows = this.db.prepare(`SELECT ${col} AS chave, SUM(c.n) AS n, COUNT(DISTINCT c.assinatura) AS assinaturas
+      FROM ${q.from} ${q.join || porAssinatura ? 'JOIN assinaturas a ON a.id = c.assinatura' : ''} ${w.length ? `WHERE ${w.join(' AND ')}` : ''}
+      GROUP BY ${col} ORDER BY n DESC LIMIT ?`).all(...q.args, ...q.whereArgs, limite) as { chave: string | number; n: number; assinaturas: number }[];
+    return rows.map((x) => ({ chave: String(x.chave), n: Number(x.n), assinaturas: Number(x.assinaturas) }));
+  }
+
+  /**
+   * Contagens da faixa somadas por assinatura, ambiente e tenant: uma varredura só, de onde o painel
+   * tira totais, clientes, novos, severidade e distribuição por ambiente (somados em memória).
+   */
+  rangeGroups(r: TimeRange, f: SignatureFilter = {}) {
+    const q = rangeSql(r, f);
+    return (this.db.prepare(`SELECT c.assinatura AS s, c.ambiente AS amb, c.tenant AS ten, SUM(c.n) AS n
+      FROM ${q.from} ${q.join ? 'JOIN assinaturas a ON a.id = c.assinatura' : ''} ${where(q)}
+      GROUP BY c.assinatura, c.ambiente, c.tenant`).all(...q.args, ...q.whereArgs) as { s: string; amb: string; ten: string; n: number }[]);
+  }
+
+  /** Série por assinatura: por hora UTC (só a tabela por hora) ou por dia local (rollup + trechos por hora). */
+  rangeSeries(r: TimeRange, granularidade: 'hora' | 'dia', f: SignatureFilter = {}) {
+    const q = rangeSql(r, f, granularidade === 'hora');
+    const rows = this.db.prepare(`SELECT c.t AS t, c.assinatura AS s, SUM(c.n) AS n
+      FROM ${q.from} ${q.join ? 'JOIN assinaturas a ON a.id = c.assinatura' : ''} ${where(q)}
+      GROUP BY c.t, c.assinatura`).all(...q.args, ...q.whereArgs) as { t: string; s: string; n: number }[];
+    if (granularidade === 'dia') for (const x of rows) if (x.t.length === 13) x.t = localDayOfUtcHour(x.t);
+    return rows;
+  }
+
+  /** Ocorrências por hora UTC na faixa de horas (para o mapa de calor de períodos longos). */
+  hourTotals(ini: string, fim: string, f: SignatureFilter = {}) {
+    const q = rangeSql({ horas: [[ini, fim]] }, f, true);
+    return this.db.prepare(`SELECT c.t AS t, SUM(c.n) AS n FROM ${q.from} ${q.join ? 'JOIN assinaturas a ON a.id = c.assinatura' : ''} ${where(q)}
+      GROUP BY c.t`).all(...q.args, ...q.whereArgs) as { t: string; n: number }[];
+  }
+
+  /** Severidade, primeira vez e fonte de cada assinatura (o painel junta em memória). */
+  signatureMeta(): Map<string, { sev: number; primeira: string; fonte: string }> {
+    const out = new Map<string, { sev: number; primeira: string; fonte: string }>();
+    for (const r of this.db.prepare('SELECT id, severidade, primeira_vez, fonte FROM assinaturas').all() as { id: string; severidade: number; primeira_vez: string; fonte: string }[]) {
+      out.set(r.id, { sev: Number(r.severidade), primeira: r.primeira_vez, fonte: r.fonte });
+    }
+    return out;
+  }
+
+  /** Ruído suprimido entre duas horas UTC. */
+  noiseBetween(ini: string, fim: string) {
+    return this.db.prepare('SELECT regra, SUM(n) AS n FROM ruido WHERE hora >= ? AND hora < ? GROUP BY regra ORDER BY n DESC').all(ini, fim) as { regra: string; n: number }[];
+  }
+
+  // ---------- retenção ----------
+  /** O que uma limpeza com este corte (hora UTC) apagaria. */
+  retentionPreview(corteHora: string) {
+    const c = this.db.prepare('SELECT COALESCE(SUM(n), 0) AS n, COUNT(*) AS linhas, MIN(hora) AS desde FROM contagens WHERE hora < ?').get(corteHora) as { n: number; linhas: number; desde: string | null };
+    const a = this.db.prepare(`SELECT COUNT(*) AS n FROM assinaturas s WHERE NOT EXISTS (SELECT 1 FROM contagens c WHERE c.assinatura = s.id AND c.hora >= ?)`).get(corteHora) as { n: number };
+    const m = this.db.prepare('SELECT COUNT(*) AS n FROM amostras WHERE ts < ?').get(corteHora) as { n: number };
+    return { ocorrencias: Number(c.n), linhas: Number(c.linhas), assinaturas: Number(a.n), amostras: Number(m.n), ...(c.desde ? { desde: c.desde } : {}) };
+  }
+
+  /**
+   * Apaga o que for anterior ao corte em lotes pequenos (cada lote é uma transação curta) e
+   * devolve a vez entre eles: a coleta e as telas continuam usando o banco. Registra a limpeza.
+   */
+  async cleanup(corteHora: string, opts: { origem: 'auto' | 'manual'; lote?: number; agora?: () => Date; ceder?: () => Promise<void> }): Promise<CleanupRun> {
+    const lote = opts.lote ?? 5000;
+    const agora = opts.agora ?? (() => new Date());
+    const ceder = opts.ceder ?? (() => new Promise<void>((ok) => setImmediate(ok)));
+    const id = Number(this.db.prepare('INSERT INTO limpezas(origem, inicio, corte) VALUES (?, ?, ?)').run(opts.origem, agora().toISOString(), corteHora).lastInsertRowid);
+    const detalhe: Record<string, number> = { contagens: 0, contagens_dia: 0, amostras: 0, ruido: 0, assinaturas: 0, achados: 0 };
+    const emLotes = async (tabela: string, sql: string, ...args: (string | number)[]) => {
+      const st = this.db.prepare(sql);
+      for (;;) {
+        const n = Number(st.run(...args, lote).changes);
+        detalhe[tabela]! += n;
+        if (n < lote) return;
+        await ceder();
+      }
+    };
+    try {
+      await emLotes('contagens', 'DELETE FROM contagens WHERE rowid IN (SELECT rowid FROM contagens WHERE hora < ? LIMIT ?)', corteHora);
+      const corteDia = localDayOfUtcHour(corteHora);
+      for (const { dia } of this.db.prepare('SELECT DISTINCT dia FROM contagens_dia WHERE dia < ?').all(corteDia) as { dia: string }[]) {
+        detalhe.contagens_dia! += Number(this.db.prepare('DELETE FROM contagens_dia WHERE dia = ?').run(dia).changes);
+        await ceder();
+      }
+      await emLotes('amostras', 'DELETE FROM amostras WHERE rowid IN (SELECT rowid FROM amostras WHERE ts < ? LIMIT ?)', corteHora);
+      await emLotes('ruido', 'DELETE FROM ruido WHERE rowid IN (SELECT rowid FROM ruido WHERE hora < ? LIMIT ?)', corteHora);
+      await emLotes('assinaturas', `DELETE FROM assinaturas WHERE rowid IN (SELECT s.rowid FROM assinaturas s
+        WHERE NOT EXISTS (SELECT 1 FROM contagens c WHERE c.assinatura = s.id) LIMIT ?)`);
+      detalhe.achados = Number(this.db.prepare(`DELETE FROM achados WHERE atualizado_em < ? AND status IN ('corrigido', 'ignorado', 'visto')`).run(corteHora).changes);
+      this.db.prepare('DELETE FROM coletas WHERE id NOT IN (SELECT id FROM coletas ORDER BY id DESC LIMIT 50)').run();
+      this.db.prepare('DELETE FROM limpezas WHERE id NOT IN (SELECT id FROM limpezas ORDER BY id DESC LIMIT 100)').run();
+      const removidos = detalhe.contagens! + detalhe.amostras! + detalhe.assinaturas!;
+      this.db.prepare('UPDATE limpezas SET fim = ?, removidos = ?, detalhe = ? WHERE id = ?').run(agora().toISOString(), removidos, JSON.stringify(detalhe), id);
+    } catch (e) {
+      this.db.prepare('UPDATE limpezas SET fim = ?, detalhe = ?, erro = ? WHERE id = ?').run(agora().toISOString(), JSON.stringify(detalhe), (e as Error).message, id);
+      throw e;
+    }
+    return this.cleanupRuns(1)[0]!;
+  }
+
+  cleanupRuns(limite = 10): CleanupRun[] {
+    return (this.db.prepare('SELECT * FROM limpezas ORDER BY id DESC LIMIT ?').all(limite) as Record<string, unknown>[]).map((r) => ({
+      id: Number(r.id), origem: r.origem as 'auto' | 'manual', inicio: String(r.inicio), ...(r.fim ? { fim: String(r.fim) } : {}),
+      corte: String(r.corte), removidos: Number(r.removidos), detalhe: JSON.parse(String(r.detalhe)) as Record<string, number>,
+      ...(r.erro ? { erro: String(r.erro) } : {}),
+    }));
+  }
+
   // ---------- achados ----------
   saveFinding(a: Finding, agora: string): 'novo' | 'atualizado' {
     const existe = this.db.prepare('SELECT 1 FROM achados WHERE chave = ?').get(a.chave);
@@ -470,6 +781,65 @@ export interface SignatureFilter {
   novosDesde?: string;
   /** Só estes ambientes (lista do agente). Lista vazia = nenhum. */
   ambientes?: string[];
+  severidade?: Severity;
+  /** Só estas horas UTC (clique no mapa de calor). Só vale na tabela por hora. */
+  horasLista?: string[];
+}
+
+/** Trecho do FROM com as contagens de uma faixa (rollup por dia + trechos por hora), já filtradas pelas dimensões. */
+interface RangeSql { from: string; args: (string | number)[]; join: boolean; where: string[]; whereArgs: (string | number)[] }
+
+const where = (q: RangeSql) => (q.where.length ? `WHERE ${q.where.join(' AND ')}` : '');
+
+/**
+ * FROM com as contagens de uma faixa: o rollup diário nos dias inteiros e a tabela por hora nos
+ * trechos, cada braço já filtrado pelas dimensões (o índice de cada tabela é usado). Os filtros
+ * que dependem da assinatura ficam em `where` (com o JOIN em `assinaturas a`).
+ */
+function rangeSql(r: TimeRange, f: SignatureFilter, soHoras = false): RangeSql {
+  const dims: string[] = [];
+  const dimArgs: (string | number)[] = [];
+  for (const campo of ['ambiente', 'versao', 'tenant', 'host'] as const) {
+    if (f[campo]) { dims.push(`${campo} = ?`); dimArgs.push(f[campo]!); }
+  }
+  const lista = inAmbientes(f.ambientes, 'ambiente');
+  if (lista) { dims.push(lista.sql); dimArgs.push(...lista.args); }
+  const cols = 'assinatura, ambiente, tenant, versao, host, n';
+  const bracos: string[] = [];
+  const args: (string | number)[] = [];
+  const horasLista = f.horasLista?.length ? f.horasLista.slice(0, 2000) : undefined;
+  if (r.dias && !soHoras && !horasLista) {
+    bracos.push(`SELECT ${cols}, dia AS t FROM contagens_dia WHERE dia >= ? AND dia <= ?${dims.map((d) => ` AND ${d}`).join('')}`);
+    args.push(r.dias[0], r.dias[1], ...dimArgs);
+  }
+  const trechos = horasLista && r.dias ? [[dayStartHour(r.dias[0]), dayStartHour(addDays(r.dias[1], 1))] as [string, string], ...(r.horas ?? [])] : (r.horas ?? []);
+  for (const [ini, fim] of trechos) {
+    const extra = horasLista ? ` AND hora IN (${horasLista.map(() => '?').join(', ')})` : '';
+    bracos.push(`SELECT ${cols}, hora AS t FROM contagens WHERE hora >= ? AND hora < ?${extra}${dims.map((d) => ` AND ${d}`).join('')}`);
+    args.push(ini, fim, ...(horasLista ?? []), ...dimArgs);
+  }
+  if (!bracos.length) bracos.push(`SELECT ${cols}, '' AS t FROM contagens WHERE 0`);
+  const from = bracos.length === 1 ? `(${bracos[0]}) c` : `(${bracos.join(' UNION ALL ')}) c`;
+  // `hora`/`dia` do braço viram `c.hora` e `c.dia` nas consultas de série
+  const fromComTempo = from.replace(/, dia AS t FROM/g, ', dia AS t, dia FROM').replace(/, hora AS t FROM/g, ', hora AS t, hora FROM');
+
+  const w: string[] = [];
+  const wArgs: (string | number)[] = [];
+  let join = false;
+  if (f.fonte) { w.push('a.fonte = ?'); wArgs.push(f.fonte); join = true; }
+  if (f.base) { w.push('a.base = ?'); wArgs.push(f.base); join = true; }
+  if (f.severidade) { w.push('a.severidade = ?'); wArgs.push(severityRank(f.severidade)); join = true; }
+  if (f.novosDesde) { w.push('a.primeira_vez >= ?'); wArgs.push(f.novosDesde); join = true; }
+  const texto = f.texto?.trim();
+  if (texto) {
+    for (const palavra of texto.split(/\s+/).slice(0, 6)) {
+      const like = `%${semCuringa(palavra)}%`;
+      w.push(`(a.tipo_raiz LIKE ? ESCAPE '\\' OR a.tipo LIKE ? ESCAPE '\\' OR a.mensagem_norm LIKE ? ESCAPE '\\' OR a.frames LIKE ? ESCAPE '\\' OR a.id = ?)`);
+      wArgs.push(like, like, like, like, palavra);
+    }
+    join = true;
+  }
+  return { from: fromComTempo, args, join, where: w, whereArgs: wArgs };
 }
 
 /** `c.ambiente IN (...)` da lista; `undefined` = sem filtro. Lista vazia não casa nada. */

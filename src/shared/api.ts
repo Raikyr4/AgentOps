@@ -35,6 +35,8 @@ import type {
 import type {
   AgentLogs, ClientsView, EnvironmentView, FieldMap, InventoryState, FindingStatus, LogsConfig, LogsFilter, LogsOverview, LogsState, SignatureDetail, SignatureSummary,
 } from './logs.ts';
+import type { LogsPanel, RetentionPreview, RetentionState, SignaturePage } from './logs.ts';
+import type { LogPeriod } from './period.ts';
 
 export interface LogsTestResult {
   usuario: string;
@@ -255,6 +257,14 @@ export interface AgentOpsApi {
   stopCollectLogs(): Promise<void>;
   analyzeLogs(): Promise<string[]>;
   logsOverview(horas: number, filtro?: LogsFilter): Promise<LogsOverview>;
+  /** Painel por período (dias inteiros no fuso de São Paulo), agregado no processo principal. */
+  logsPanel(periodo: LogPeriod, filtro?: LogsFilter): Promise<LogsPanel>;
+  /** Uma página da lista de erros do período. */
+  logsSignaturePage(periodo: LogPeriod, filtro: LogsFilter | undefined, ordem: 'frequencia' | 'impacto', pagina: number, porPagina: number): Promise<SignaturePage>;
+  logsRetentionState(): Promise<RetentionState>;
+  /** O que a retenção de `dias` apagaria agora (para a confirmação antes de salvar). */
+  logsRetentionPreview(dias: number): Promise<RetentionPreview>;
+  logsCleanupNow(): Promise<RetentionState>;
   logSignature(id: string, horas: number): Promise<SignatureDetail | undefined>;
   logEnvironments(horas: number): Promise<EnvironmentView[]>;
   /** Estado do inventário (ambientes e servidores lidos direto do Kibana, sem esperar a coleta). */

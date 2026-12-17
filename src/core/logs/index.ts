@@ -7,4 +7,5 @@ export * from './store.ts';
 export * from './collect.ts';
 export * from './detectors.ts';
 export * from './report.ts';
+export * from './panel.ts';
 export * from './clients.ts';
