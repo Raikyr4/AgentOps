@@ -1,6 +1,6 @@
 # Changelog
 
-## Não publicado
+## 0.13.0
 
 - Editor de workflows: "+ Condição" sempre clicável. Quando ainda não dá para criar a condição, o botão explica o motivo: primeiro passo, campo sem nome, só campos de texto ou nenhum passo anterior com respostas. Neste último caso há um atalho que pede ao passo anterior uma resposta sim/não. Um passo que vira o primeiro perde a condição.
 - Logs: o painel abre na semana atual (segunda a domingo, horário de Brasília), com atalhos para hoje, 7 dias, 30 dias e mês atual, e um intervalo personalizado.
