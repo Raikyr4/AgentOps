@@ -186,13 +186,22 @@ export const RETENCAO_MIN_DIAS = 7;
 export const RETENCAO_MAX_DIAS = 365;
 export const RETENCAO_INTERVALOS = [6, 12, 24, 48, 168];
 
+/** retencao: o que passou do prazo; periodo: os dias escolhidos; tudo: todos os logs guardados. */
+export type CleanupKind = 'retencao' | 'periodo' | 'tudo';
+
 export interface CleanupRun {
   id: number;
   origem: 'auto' | 'manual';
+  tipo: CleanupKind;
   inicio: string;
   fim?: string;
-  /** Hora UTC (AAAA-MM-DDTHH): o que era anterior a ela foi apagado. */
+  /**
+   * Hora UTC (AAAA-MM-DDTHH). Retenção e tudo: o que era anterior a ela foi apagado.
+   * Período: começo do trecho apagado (inclusivo); o fim vai em `ate`.
+   */
   corte: string;
+  /** Período: hora UTC do fim do trecho apagado (exclusiva). */
+  ate?: string;
   /** Linhas apagadas (contagens por hora, amostras e tipos de erro). */
   removidos: number;
   /** Linhas apagadas por tabela. */
@@ -216,8 +225,32 @@ export interface RetentionPreview {
 
 export interface RetentionState {
   limpando: boolean;
+  /** Uma coleta está gravando: apagar espera ela terminar, então a tela segura os botões. */
+  coletando: boolean;
   proximaEm?: string;
   historico: CleanupRun[];
+}
+
+/** O que apagar à mão: todos os logs guardados ou os dias de um período (datas locais, inclusivas). */
+export type LogDeleteTarget = { tipo: 'tudo' } | { tipo: 'periodo'; de: string; ate: string };
+
+/** O que uma exclusão à mão tiraria do banco local (para a confirmação). */
+export interface LogDeletePreview {
+  alvo: LogDeleteTarget;
+  /** Ocorrências (soma das contagens) que saem. */
+  ocorrencias: number;
+  /** Contagens por hora que saem. */
+  linhas: number;
+  /** Tipos de erro que somem por completo (não têm nada fora do trecho). */
+  assinaturas: number;
+  amostras: number;
+  /** Achados dos detectores que saem junto. */
+  achados: number;
+  /** Horas UTC do primeiro e do último dado que sai. */
+  desde?: string;
+  ate?: string;
+  /** Dias locais do dado mais antigo e do mais novo guardados (limites das datas na tela). */
+  guardado: { desde?: string; ate?: string };
 }
 
 export const DEFAULT_FIELDS: FieldMap = {

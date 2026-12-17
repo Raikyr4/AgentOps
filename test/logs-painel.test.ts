@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeSignature, DEFAULT_LOGS_CONFIG, LogStore, panel, parseCatalog, retentionCut, signatureDetail, signaturePage, tenantNames, withDefaults, type Inventory, type Occurrence } from '../src/core/logs/index.ts';
+import { cleanDeleteTarget, computeSignature, DEFAULT_LOGS_CONFIG, deleteTargetHours, detect, LOGS_SCHEMA_VERSION, LogStore, panel, parseCatalog, retentionCut, signatureDetail, signaturePage, tenantNames, withDefaults, type Inventory, type Occurrence } from '../src/core/logs/index.ts';
 import { rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -256,7 +256,7 @@ test('categoria por regras: tipo, mensagem e stack', () => {
 test('migração v2: categoria gravada, filtro e distribuição no painel, volta sem perder dados e reclassifica quando as regras mudam', () => {
   const store = new LogStore(':memory:');
   popular(store, 24 * 3);
-  assert.equal(store.schemaVersion(), 2);
+  assert.equal(store.schemaVersion(), LOGS_SCHEMA_VERSION);
   const cats = () => Object.fromEntries((store.db.prepare('SELECT tipo_raiz, categoria FROM assinaturas').all() as { tipo_raiz: string; categoria: string }[]).map((r) => [r.tipo_raiz, r.categoria]));
   assert.deepEqual(cats(), { 'System.TimeoutException': 'tempo', 'Acme.ValidationException': 'dados', 'System.OutOfMemoryException': 'recurso', 'Acme.PedidoException': 'outros' });
 
@@ -337,4 +337,145 @@ test('alcance de um erro conta todos, mesmo com a lista cortada', () => {
   assert.equal(det.tenants.length, 500);
   assert.ok(det.tenants.every((t) => t.chave !== 'N/A' || t.n === 1));
   store.close();
+});
+
+const conta = (store: LogStore, sql: string, ...args: string[]) => Number((store.db.prepare(sql).get(...args) as { n: number | null }).n ?? 0);
+
+test('apagar um período: só os dias escolhidos saem, na virada do dia de São Paulo, e os ids já contados ficam', async () => {
+  const store = new LogStore(':memory:');
+  popular(store, 24 * 20);
+  // um erro que só existe no período (some com a amostra e o achado) e outro que aparece antes e dentro dele
+  const so = occ('2026-12-11T12:00:00.000Z', 'Acme.SoNoPeriodoException: some');
+  const sigSo = computeSignature(so, EXT);
+  store.addOccurrence(so, sigSo, 'amostra do período');
+  const antes = occ('2026-12-05T12:00:00.000Z', 'Acme.AntesEDentroException: fica');
+  const sigAntes = computeSignature(antes, EXT);
+  store.addOccurrence(antes, sigAntes, null);
+  const dentro = occ('2026-12-11T13:00:00.000Z', 'Acme.AntesEDentroException: fica');
+  store.addOccurrence(dentro, computeSignature(dentro, EXT), null);
+  // e um que começou no período e continuou depois: a primeira vez fica (não vira "novo" na semana seguinte)
+  const comeca = occ('2026-12-11T12:00:00.000Z', 'Acme.ComecaNoPeriodoException: segue');
+  const sigComeca = computeSignature(comeca, EXT);
+  store.addOccurrence(comeca, sigComeca, null);
+  const segue = occ('2026-12-14T12:00:00.000Z', 'Acme.ComecaNoPeriodoException: segue');
+  store.addOccurrence(segue, computeSignature(segue, EXT), null);
+  store.saveFinding({ chave: `nova|${sigSo.id}`, detector: 'nova', assinatura: sigSo.id, pontuacao: 1, titulo: 'novo', detalhe: {} }, agora.toISOString());
+  store.markSeen('doc-1', '2026-12-11T12:00:00.000Z');
+  store.advanceCursor('api', '2026-11-26T15:00:00.000Z', '2026-12-16T15:00:00.000Z');
+  // outra fonte parada antes do período: nada dela foi apagado, o histórico dela fica como está
+  store.advanceCursor('web', '2026-11-26T15:00:00.000Z', '2026-12-09T15:00:00.000Z');
+
+  const alvo = cleanDeleteTarget({ tipo: 'periodo', de: '2026-12-10', ate: '2026-12-12' }, agora);
+  const [ini, fim] = deleteTargetHours(alvo);
+  assert.deepEqual([ini, fim], ['2026-12-10T03', '2026-12-13T03']); // 00:00 de São Paulo = 03:00 UTC
+  const fora = conta(store, 'SELECT SUM(n) AS n FROM contagens WHERE hora < ? OR hora >= ?', ini, fim);
+  const previa = store.deletePreview(ini, fim);
+  assert.equal(previa.ocorrencias, conta(store, 'SELECT SUM(n) AS n FROM contagens WHERE hora >= ? AND hora < ?', ini, fim));
+  assert.deepEqual([previa.assinaturas, previa.amostras, previa.achados], [1, 1, 1]);
+  assert.deepEqual([previa.desde, previa.ate], [ini, '2026-12-13T02']);
+
+  let cedeu = 0;
+  const r = await store.deleteLogs(alvo, { lote: 50, agora: () => agora, ceder: async () => { cedeu++; } });
+  assert.ok(cedeu > 3, 'apaga em vários lotes');
+  assert.deepEqual([r.tipo, r.origem, r.corte, r.ate], ['periodo', 'manual', ini, fim]);
+  assert.equal(r.detalhe.contagens, previa.linhas);
+  assert.equal(conta(store, 'SELECT COUNT(*) AS n FROM contagens WHERE hora >= ? AND hora < ?', ini, fim), 0);
+  assert.equal(conta(store, 'SELECT SUM(n) AS n FROM contagens'), fora);
+  // rollup: os dias 10, 11 e 12 saem inteiros e o resto continua batendo com a tabela por hora
+  assert.equal(conta(store, `SELECT COUNT(*) AS n FROM contagens_dia WHERE dia BETWEEN '2026-12-10' AND '2026-12-12'`), 0);
+  assert.equal(conta(store, 'SELECT SUM(n) AS n FROM contagens_dia'), fora);
+  assert.equal(conta(store, 'SELECT COUNT(*) AS n FROM amostras'), 0);
+  assert.equal(store.signature(sigSo.id), undefined);
+  assert.equal(conta(store, 'SELECT COUNT(*) AS n FROM achados'), 0);
+  // o tipo de erro que fica perde o que saiu, e a última vez volta para fora do trecho
+  const ficou = store.signature(sigAntes.id)!;
+  assert.equal(ficou.total, 1);
+  assert.equal(ficou.primeiraVez, '2026-12-05T12:00:00.000Z');
+  assert.equal(ficou.ultimaVez, '2026-12-05T12:00:00.000Z');
+  const comecou = store.signature(sigComeca.id)!;
+  assert.deepEqual([comecou.total, comecou.primeiraVez, comecou.ultimaVez], [1, '2026-12-11T12:00:00.000Z', '2026-12-14T12:00:00.000Z']);
+  // a releitura da coleta não conta de novo o que já foi visto
+  assert.equal(conta(store, 'SELECT COUNT(*) AS n FROM docs_vistos'), 1);
+  // o histórico contínuo recomeça depois do trecho; a coleta segue de onde estava
+  assert.deepEqual({ ...store.cursor('api') }, { inicio: '2026-12-13T03:00:00.000Z', ate: '2026-12-16T15:00:00.000Z' });
+  assert.equal(store.cursor('web')!.inicio, '2026-11-26T15:00:00.000Z');
+  assert.deepEqual(store.cleanupRuns(5).map((x) => x.tipo), ['periodo']);
+  // a retenção automática não conta a exclusão à mão como a última limpeza dela
+  assert.equal(store.lastRetentionStart(), undefined);
+  // período antigo, antes do começo do histórico: o cursor não anda
+  await store.deleteLogs({ tipo: 'periodo', de: '2026-11-01', ate: '2026-11-02' }, { agora: () => agora });
+  assert.equal(store.cursor('api')!.inicio, '2026-12-13T03:00:00.000Z');
+  // período até hoje: o histórico recomeça no cursor, mas a releitura dos últimos 30 min continua valendo
+  await store.deleteLogs({ tipo: 'periodo', de: '2026-12-16', ate: '2026-12-16' }, { agora: () => agora });
+  assert.deepEqual({ ...store.cursor('api') }, { inicio: '2026-12-16T14:30:00.000Z', ate: '2026-12-16T15:00:00.000Z' });
+  assert.equal(conta(store, 'SELECT COUNT(*) AS n FROM docs_vistos'), 1);
+});
+
+test('apagar tudo: banco vazio (ids vistos inclusive), o histórico dos detectores recomeça e a coleta segue de onde parou', async () => {
+  const store = new LogStore(':memory:');
+  popular(store, 24 * 5);
+  const o = occ(new Date(agora.getTime() - 2 * H).toISOString(), 'Acme.PedidoException: falhou');
+  store.addOccurrence(o, computeSignature(o, EXT), 'amostra');
+  store.saveFinding({ chave: 'divergencia|sul', detector: 'divergencia', ambiente: 'sul', pontuacao: 1, titulo: 'versões', detalhe: {} }, agora.toISOString());
+  store.markSeen('doc-1', agora.toISOString());
+  store.advanceCursor('api', '2026-12-11T15:00:00.000Z', '2026-12-16T15:00:00.000Z');
+  store.db.prepare(`INSERT OR REPLACE INTO meta(chave, valor) VALUES ('rollup_desde', '2026-12-14')`).run();
+  assert.deepEqual(store.storedDays(), { desde: '2026-12-11', ate: '2026-12-16' });
+
+  const alvo = cleanDeleteTarget({ tipo: 'tudo' }, agora);
+  const [ini, fim] = deleteTargetHours(alvo);
+  const previa = store.deletePreview(ini, fim, true);
+  assert.deepEqual([previa.assinaturas, previa.amostras, previa.achados], [4, 1, 1]);
+  assert.equal(previa.ocorrencias, conta(store, 'SELECT SUM(n) AS n FROM contagens'));
+
+  const r = await store.deleteLogs(alvo, { lote: 100, agora: () => agora });
+  assert.deepEqual([r.tipo, r.corte], ['tudo', '2026-12-16T16']);
+  for (const t of ['contagens', 'contagens_dia', 'amostras', 'ruido', 'assinaturas', 'achados']) assert.equal(conta(store, `SELECT COUNT(*) AS n FROM ${t}`), 0, t);
+  // os ids já vistos saem também; a releitura recomeça do cursor e a coleta não baixa de novo o que saiu
+  assert.equal(conta(store, 'SELECT COUNT(*) AS n FROM docs_vistos'), 0);
+  assert.equal(r.detalhe.docs_vistos, 1);
+  assert.deepEqual({ ...store.cursor('api') }, { inicio: '2026-12-16T15:00:00.000Z', ate: '2026-12-16T15:00:00.000Z' });
+  assert.equal(store.rollupFrom(), '0000-00-00');
+  assert.deepEqual(store.storedDays(), {});
+  store.compact();
+  // sem histórico, o radar espera em vez de ver tudo o que chegar como novo
+  const cfg = withDefaults({ url: 'http://kibana', fontes: [{ id: 'api', nome: 'api', indice: 'logs-*', ativo: true }] });
+  assert.ok(detect(store, cfg, agora).avisos.some((a) => a.startsWith('Histórico curto')));
+});
+
+test('apagar: alvo inválido é recusado, nunca vira um padrão', () => {
+  assert.throws(() => cleanDeleteTarget({ tipo: 'periodo', de: '2026-12-12', ate: '2026-12-10' }, agora), /antes da final/);
+  assert.throws(() => cleanDeleteTarget({ tipo: 'periodo', de: '2026-12-10', ate: '2026-12-17' }, agora), /hoje/);
+  assert.throws(() => cleanDeleteTarget({ tipo: 'periodo', de: 'ontem', ate: '2026-12-10' }, agora), /inválidas/);
+  assert.throws(() => cleanDeleteTarget({ tipo: 'semana' }, agora));
+  assert.throws(() => cleanDeleteTarget(undefined, agora));
+  assert.deepEqual(cleanDeleteTarget({ tipo: 'periodo', de: '2026-12-16', ate: '2026-12-16', extra: 1 }, agora), { tipo: 'periodo', de: '2026-12-16', ate: '2026-12-16' });
+  assert.deepEqual(cleanDeleteTarget({ tipo: 'tudo', de: 'x' }, agora), { tipo: 'tudo' });
+});
+
+test('migração v3: tipo das limpezas e índice das amostras sobem e descem sem perder dados', async () => {
+  const store = new LogStore(':memory:');
+  popular(store, 24 * 3);
+  assert.equal(store.schemaVersion(), 3);
+  await store.cleanup(retentionCut(1, agora), { origem: 'manual', agora: () => agora });
+  await store.deleteLogs({ tipo: 'periodo', de: '2026-12-16', ate: '2026-12-16' }, { agora: () => agora });
+  assert.deepEqual(store.cleanupRuns(5).map((r) => r.tipo), ['periodo', 'retencao']);
+  assert.equal(store.lastRetentionStart(), agora.toISOString());
+  const soma = () => conta(store, 'SELECT SUM(n) AS n FROM contagens');
+  const antes = soma();
+  const indice = () => !!store.db.prepare(`SELECT 1 FROM sqlite_master WHERE name = 'ix_amostras_ts'`).get();
+  assert.ok(indice());
+
+  store.migrateTo(2);
+  const colunas = (store.db.prepare('PRAGMA table_info(limpezas)').all() as { name: string }[]).map((c) => c.name);
+  assert.ok(!colunas.includes('tipo') && !colunas.includes('ate'));
+  assert.ok(!indice());
+  // a v2 só entende "anterior a": a exclusão do período sai do histórico das limpezas
+  assert.equal(conta(store, 'SELECT COUNT(*) AS n FROM limpezas'), 1);
+  assert.equal(soma(), antes);
+
+  store.migrateTo(3);
+  assert.deepEqual(store.cleanupRuns(5).map((r) => r.tipo), ['retencao']);
+  assert.ok(indice());
+  assert.equal(soma(), antes);
 });

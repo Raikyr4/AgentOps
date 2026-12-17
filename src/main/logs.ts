@@ -19,9 +19,9 @@ import type { Runner } from '../core/runner.ts';
 import {
   agentBrief, environmentOptions, checkNoiseRule, checkQuery, hasCollectFilter, clientsView, logEnvironmentLabels, tenantNames, collect, connection, detect, environments, errorQuery, fetchInventory, indicesFor, LogStore,
   mergeInventory, Noise, overview, parseCatalog, parseServerTypes, sampleDocument, sanitize, search, signatureBrief, signatureDetail,
-  suggestFields, whoAmI, withDefaults, panel, signaturePage, retentionCut,
+  suggestFields, whoAmI, withDefaults, panel, signaturePage, retentionCut, cleanDeleteTarget, deleteTargetHours,
   RETENCAO_MAX_DIAS, RETENCAO_MIN_DIAS, RETENCAO_PADRAO,
-  type Catalog, type LogPeriod, type RetentionPreview, type RetentionState, type FindingStatus, type Inventory, type InventoryClient, type InventoryHost, type InventoryState, type LogsConfig,
+  type Catalog, type CleanupRun, type LogDeletePreview, type LogDeleteTarget, type LogPeriod, type RetentionPreview, type RetentionState, type FindingStatus, type Inventory, type InventoryClient, type InventoryHost, type InventoryState, type LogsConfig,
   type LogsFilter, type LogsState, type NoiseRule, type RadarStatus, type CollectProgress,
 } from '../core/logs/index.ts';
 import type { WorkerMessage } from './logs-worker.ts';
@@ -65,7 +65,7 @@ export function logsModule(deps: {
   let avisos: string[] = [];
   let radar: RadarStatus | undefined;
   let timer: NodeJS.Timeout | undefined;
-  let limpando: Promise<unknown> | undefined;
+  let limpando: Promise<CleanupRun> | undefined;
   /** A coleta está gravando no logs.db (pela thread): a limpeza espera ela terminar. */
   let escrevendo = false;
   let rollupTimer: NodeJS.Timeout | undefined;
@@ -264,31 +264,46 @@ export function logsModule(deps: {
   /** Próxima limpeza automática (ms), ou undefined com a limpeza desligada. */
   function proximaLimpeza(c = cfg()): number | undefined {
     if (!c.retencao.automatica) return undefined;
-    const ultima = logs.cleanupRuns(1)[0];
-    return Math.max(Date.now(), ultima ? Date.parse(ultima.inicio) + c.retencao.aCadaHoras * H : 0);
+    const ultima = logs.lastRetentionStart();
+    return Math.max(Date.now(), ultima ? Date.parse(ultima) + c.retencao.aCadaHoras * H : 0);
   }
 
   /**
-   * Limpeza da retenção em lotes (não trava o banco nem a janela). Uma por vez. Com a coleta gravando,
-   * espera ela terminar; uma coleta que começa durante a limpeza espera a limpeza (ver `coletar`).
+   * Limpeza em lotes (não trava o banco nem a janela), uma por vez: a da retenção (sem `alvo`) ou uma
+   * exclusão à mão (um período ou tudo). Com a coleta gravando, espera ela terminar; uma coleta que
+   * começa durante a limpeza espera a limpeza (ver `coletar`). Com uma limpeza já rodando, a da
+   * retenção aproveita a que está em curso e a exclusão à mão é recusada (nunca fica esquecida na fila).
    */
-  function limpar(origem: 'auto' | 'manual') {
-    if (!limpando) {
-      limpando = (async () => {
-        while (escrevendo) await new Promise((r) => setTimeout(r, 500));
+  function limpar(origem: 'auto' | 'manual', alvo?: LogDeleteTarget): Promise<CleanupRun> {
+    if (limpando) {
+      if (!alvo) return limpando;
+      return Promise.reject(new Error('Já há uma limpeza em andamento. Espere ela terminar e tente de novo.'));
+    }
+    const atual: Promise<CleanupRun> = (async () => {
+      while (escrevendo) await new Promise((r) => setTimeout(r, 500));
+      if (!alvo) {
         const corte = retentionCut(cfg().retencao.dias);
         const r = await logs.cleanup(corte, { origem });
         console.log(`[logs] limpeza ${origem}: ${r.removidos} linhas antes de ${corte}`);
         return r;
-      })().finally(() => { limpando = undefined; deps.notify(); });
-      deps.notify();
-    }
-    return limpando;
+      }
+      const r = await logs.deleteLogs(alvo);
+      console.log(`[logs] exclusão ${alvo.tipo === 'tudo' ? 'de tudo' : `de ${alvo.de} a ${alvo.ate}`}: ${r.removidos} linhas`);
+      // banco quase vazio: devolver o espaço ao disco é rápido (best-effort)
+      if (alvo.tipo === 'tudo') try { logs.compact(); } catch (e) { console.warn(`[logs] compactar: ${(e as Error).message}`); }
+      // o radar e os avisos passam a refletir o que ficou (sem notificar: nada novo chegou)
+      try { analisar(); } catch { /* análise é best-effort */ }
+      return r;
+    })();
+    const fim = atual.finally(() => { if (limpando === fim) limpando = undefined; deps.notify(); });
+    limpando = fim;
+    deps.notify();
+    return fim;
   }
 
   function estadoRetencao(): RetentionState {
     const prox = limpando ? undefined : proximaLimpeza();
-    return { limpando: !!limpando, ...(prox ? { proximaEm: new Date(prox).toISOString() } : {}), historico: logs.cleanupRuns(10) };
+    return { limpando: !!limpando, coletando: !!coletando, ...(prox ? { proximaEm: new Date(prox).toISOString() } : {}), historico: logs.cleanupRuns(10) };
   }
 
   /** Monta o rollup diário que a migração deixou pendente, um dia por vez, sem disputar com a coleta. */
@@ -521,6 +536,12 @@ export function logsModule(deps: {
         return { dias: d, corte, ...logs.retentionPreview(corte) };
       },
       logsCleanupNow: async () => { await limpar('manual'); return estadoRetencao(); },
+      logsDeletePreview: (alvo: unknown): LogDeletePreview => {
+        const a = cleanDeleteTarget(alvo);
+        const [ini, fim] = deleteTargetHours(a);
+        return { alvo: a, ...logs.deletePreview(ini, fim, a.tipo === 'tudo'), guardado: logs.storedDays() };
+      },
+      logsDelete: async (alvo: unknown) => { await limpar('manual', cleanDeleteTarget(alvo)); return estadoRetencao(); },
       logSignature: (id: string, horas: number) => {
         const d = signatureDetail(logs, String(id), clampHoras(horas));
         if (d) {

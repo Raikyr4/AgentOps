@@ -5,12 +5,11 @@
 import { fetchErrors, type Connection } from './kibana.ts';
 import type { Noise } from './noise.ts';
 import { computeSignature, sanitize } from './signature.ts';
-import { hourOf, type LogStore } from './store.ts';
+import { hourOf, RELEITURA_MIN, type LogStore } from './store.ts';
 import type { LogsConfig, Occurrence, Signature } from './types.ts';
 
 const MIN = 60e3;
 const JANELA_MIN = 60;
-const RELEITURA_MIN = 30;
 const MAX_POR_COLETA = 1_000_000;
 /** Documentos por transação na gravação. */
 // pedaços pequenos: cada um trava o processo principal por pouco tempo (a janela continua respondendo)

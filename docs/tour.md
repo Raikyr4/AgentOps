@@ -238,9 +238,18 @@ Em **Configurar Kibana → Retenção**:
 1. **Manter os logs por**: 7, 30, 45 (padrão) ou 90 dias, ou outro valor de 7 a 365.
 2. **Limpeza automática**: liga ou desliga, e escolhe o intervalo (de 6 em 6 horas a uma vez por semana). Desligada, nada é apagado sozinho.
 3. **Limpar agora**: apaga já o que passou do prazo salvo.
-4. **Histórico**: quando cada limpeza rodou, se foi automática ou manual e quantos registros saíram.
 
 Antes de salvar um prazo menor, a tela mostra quantas ocorrências, amostras e tipos de erro vão sumir e desde quando. A exclusão não pode ser desfeita: os dados continuam no Kibana, mas a coleta não volta a buscá-los. A limpeza apaga em lotes pequenos, sem travar a coleta nem a tela.
+
+### Apagar logs desta máquina
+
+Logo abaixo da retenção, para apagar na hora:
+
+1. **Apagar um período**: escolha um atalho (hoje, esta semana, 7 dias, 30 dias, mês atual) ou as datas. São dias inteiros no horário de Brasília. A janela mostra o que vai sair antes de confirmar.
+2. **Apagar tudo**: todos os logs guardados na máquina de uma vez. Mostra o que vai sair e pede para digitar APAGAR. O arquivo do banco encolhe na hora.
+3. **Últimas limpezas**: quando cada limpeza ou exclusão rodou, o trecho apagado e quantos registros saíram.
+
+Ficam a configuração, a senha do Kibana, as regras de ruído, o cadastro de clientes, os ícones e o inventário. A coleta segue de onde parou, sem baixar de novo o que foi apagado. Os detectores (erro novo, pico, regressão, canário) voltam a esperar o histórico mínimo depois do trecho apagado. Enquanto uma coleta grava no banco, os botões esperam ela terminar.
 
 ### Filtro da coleta
 

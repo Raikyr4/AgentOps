@@ -226,6 +226,8 @@ Regras:
   A v1 cria `contagens_dia` (rollup por dia de São Paulo, montado aos poucos do dia mais novo para o mais antigo; `meta.rollup_desde` diz até onde
   já cobre), `assinaturas.severidade`, índices de cobertura e as tabelas `meta` e `limpezas`. Volta para a v0 sem perder as contagens por hora.
   A v2 cria `assinaturas.categoria` (com índice) e classifica as assinaturas que já existem; a volta tira só a coluna.
+  A v3 cria `limpezas.tipo` (`retencao`, `periodo` ou `tudo`), `limpezas.ate` (fim do período) e o índice `amostras(ts)`; a volta tira as
+  colunas e o índice e apaga do histórico as exclusões de período (a v2 só entende "anterior a").
 - Severidade derivada por regras (`classifySeverity` em `src/shared/severity.ts`): nível do log, tipo da exceção e mensagem; crítica, alta, média ou baixa.
   Fica gravada na assinatura e só sobe. Sem ícone escolhido, o erro usa o ícone padrão da severidade.
 - Categoria derivada por regras (`classifyCategory` em `src/shared/category.ts`): tipo da exceção raiz, depois a mensagem, depois tipos genéricos
@@ -241,6 +243,13 @@ Regras:
   As setas do período andam uma semana, um mês ou a mesma quantidade de dias (`shiftPeriod`) e não passam de hoje.
 - Retenção (`retencao` na configuração): 7 a 365 dias, limpeza automática opcional a cada 6 h a 7 dias, só com o app aberto. A limpeza apaga em lotes de 5 mil linhas,
   cedendo a vez entre lotes, e registra em `limpezas` quando rodou e quantas linhas saíram. Reduzir a retenção pede confirmação com o que vai sumir.
+- Apagar à mão (`logsDelete`, mesma fila da limpeza; outra limpeza em curso recusa o pedido, e a coleta gravando faz esperar): os dias de um período
+  (dias inteiros de São Paulo, validados por `cleanDeleteTarget`: período inválido é recusado, nunca vira um padrão) ou tudo. Confirmação com a prévia
+  (`logsDeletePreview`); tudo pede a palavra APAGAR. O cursor da coleta não volta (o que saiu não é baixado de novo), e o começo do histórico das
+  fontes que cruzam o trecho passa para depois dele (os detectores esperam em vez de ver tudo como novo). Período: em lotes; os `docs_vistos` ficam
+  (a releitura de 30 min continua valendo); os tipos de erro que ficam perdem o total que saiu e recalculam a última vez caída no trecho (a primeira vez fica, como na retenção).
+  Tudo: cada tabela esvaziada de uma vez (inclusive `docs_vistos`), `inicio = ate` nos cursores, `rollup_desde` completo e `VACUUM`.
+  A próxima limpeza automática conta só as da retenção (`lastRetentionStart`).
 - Na tela de fontes, o nome é só um apelido (o id fica ao renomear) e não filtra nada: quem escolhe os logs é o índice; filtrar por campo do log
   (`fonte: vendas`) é na consulta do filtro da coleta.
 

@@ -37,7 +37,7 @@ import type {
 import type {
   AgentLogs, ClientsView, EnvironmentView, FieldMap, InventoryState, FindingStatus, LogsConfig, LogsFilter, LogsOverview, LogsState, SignatureDetail, SignatureSummary,
 } from './logs.ts';
-import type { LogsPanel, RetentionPreview, RetentionState, SignaturePage } from './logs.ts';
+import type { LogDeletePreview, LogDeleteTarget, LogsPanel, RetentionPreview, RetentionState, SignaturePage } from './logs.ts';
 import type { LogPeriod } from './period.ts';
 
 export interface LogsTestResult {
@@ -267,6 +267,10 @@ export interface AgentOpsApi {
   /** O que a retenção de `dias` apagaria agora (para a confirmação antes de salvar). */
   logsRetentionPreview(dias: number): Promise<RetentionPreview>;
   logsCleanupNow(): Promise<RetentionState>;
+  /** O que apagar um período (dias inteiros) ou tudo tiraria do banco local de logs. */
+  logsDeletePreview(alvo: LogDeleteTarget): Promise<LogDeletePreview>;
+  /** Apaga um período ou tudo do banco local de logs (em lotes; irreversível). */
+  logsDelete(alvo: LogDeleteTarget): Promise<RetentionState>;
   logSignature(id: string, horas: number): Promise<SignatureDetail | undefined>;
   logEnvironments(horas: number): Promise<EnvironmentView[]>;
   /** Estado do inventário (ambientes e servidores lidos direto do Kibana, sem esperar a coleta). */

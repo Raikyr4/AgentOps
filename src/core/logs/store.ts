@@ -5,10 +5,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
-import { addDays, localDayOfUtcHour, localHourStart, localOfUtcHour, type TimeRange } from '../../shared/period.ts';
+import { addDays, isDay, localDayOfUtcHour, localHourStart, localOfUtcHour, localParts, type TimeRange } from '../../shared/period.ts';
 import { classifySeverity, severityOf, severityRank, type Severity } from '../../shared/severity.ts';
 import { CATEGORY_RULES_VERSION, categoryOf, classifyCategory, type Category } from '../../shared/category.ts';
-import type { CleanupRun, CollectRun, Finding, FindingStatus, Frame, Occurrence, Sample, Signature, SignatureSummary, StoredFinding, StoredSignature } from './types.ts';
+import type { CleanupKind, CleanupRun, CollectRun, Finding, FindingStatus, Frame, LogDeleteTarget, Occurrence, Sample, Signature, SignatureSummary, StoredFinding, StoredSignature } from './types.ts';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS assinaturas (
@@ -93,6 +93,32 @@ export const dayStartHour = (dia: string) => horaUtc(localHourStart(dia));
  */
 export function retentionCut(dias: number, agora = new Date()): string {
   return dayStartHour(addDays(localOfUtcHour(horaUtc(agora.getTime())).dia, -dias));
+}
+
+/** A coleta relê os últimos minutos antes do cursor (documentos que chegam atrasados ao índice). */
+export const RELEITURA_MIN = 30;
+
+/** Limites de "tudo": qualquer hora guardada fica entre eles. */
+const TUDO_INI = '0000';
+const TUDO_FIM = '9999';
+
+/**
+ * Confere o que veio da tela antes de apagar. Período inválido é recusado (nunca vira um padrão:
+ * um pedido malformado não pode apagar a semana atual por engano).
+ */
+export function cleanDeleteTarget(x: unknown, agora = new Date()): LogDeleteTarget {
+  const a = x as Partial<{ tipo: string; de: string; ate: string }> | undefined;
+  if (a?.tipo === 'tudo') return { tipo: 'tudo' };
+  if (a?.tipo !== 'periodo') throw new Error('Escolha o que apagar: um período ou tudo.');
+  if (!isDay(a.de) || !isDay(a.ate)) throw new Error('Datas do período inválidas.');
+  if (a.de > a.ate) throw new Error('A data inicial do período precisa ser antes da final.');
+  if (a.ate > localParts(agora.getTime()).dia) throw new Error('O período não pode passar de hoje.');
+  return { tipo: 'periodo', de: a.de, ate: a.ate };
+}
+
+/** Faixa de horas UTC [início, fim) do alvo: dias inteiros no fuso de São Paulo, ou tudo. */
+export function deleteTargetHours(alvo: LogDeleteTarget): [string, string] {
+  return alvo.tipo === 'tudo' ? [TUDO_INI, TUDO_FIM] : [dayStartHour(alvo.de), dayStartHour(addDays(alvo.ate, 1))];
 }
 
 /**
@@ -184,6 +210,24 @@ export const MIGRACOES: Migration[] = [
         DROP INDEX IF EXISTS ix_assinaturas_categoria;
         ALTER TABLE assinaturas DROP COLUMN categoria;
         DELETE FROM meta WHERE chave = 'categoria_regras';`);
+    },
+  },
+  {
+    versao: 3,
+    descricao: 'tipo de cada limpeza (retenção, período ou tudo) com o fim do período, e índice das amostras por data',
+    up(db) {
+      db.exec(`
+        ALTER TABLE limpezas ADD COLUMN tipo TEXT NOT NULL DEFAULT 'retencao';
+        ALTER TABLE limpezas ADD COLUMN ate TEXT;
+        CREATE INDEX IF NOT EXISTS ix_amostras_ts ON amostras(ts);`);
+    },
+    down(db) {
+      // a v2 só entende "tudo antes do corte": as exclusões de um período saem do histórico das limpezas
+      db.exec(`
+        DROP INDEX IF EXISTS ix_amostras_ts;
+        DELETE FROM limpezas WHERE tipo = 'periodo';
+        ALTER TABLE limpezas DROP COLUMN ate;
+        ALTER TABLE limpezas DROP COLUMN tipo;`);
     },
   },
 ];
@@ -751,16 +795,66 @@ export class LogStore {
     return { ocorrencias: Number(c.n), linhas: Number(c.linhas), assinaturas: Number(a.n), amostras: Number(m.n), ...(c.desde ? { desde: c.desde } : {}) };
   }
 
+  /** Dias locais do dado mais antigo e do mais novo guardados. */
+  storedDays(): { desde?: string; ate?: string } {
+    const r = this.db.prepare('SELECT MIN(hora) AS a, MAX(hora) AS b FROM contagens').get() as { a: string | null; b: string | null };
+    return r.a && r.b ? { desde: localDayOfUtcHour(r.a), ate: localDayOfUtcHour(r.b) } : {};
+  }
+
+  /** O que apagar a faixa [ini, fim) de horas UTC tiraria do banco. `tudo`: todos os achados saem junto. */
+  deletePreview(ini: string, fim: string, tudo = false) {
+    const c = this.db.prepare('SELECT COALESCE(SUM(n), 0) AS n, COUNT(*) AS linhas, MIN(hora) AS desde, MAX(hora) AS ate FROM contagens WHERE hora >= ? AND hora < ?')
+      .get(ini, fim) as { n: number; linhas: number; desde: string | null; ate: string | null };
+    // some o tipo de erro que não tem nada antes nem depois do trecho (duas buscas pela chave da tabela)
+    const fora = (col: string) => `NOT EXISTS (SELECT 1 FROM contagens c WHERE c.assinatura = ${col} AND c.hora < ?)
+      AND NOT EXISTS (SELECT 1 FROM contagens c WHERE c.assinatura = ${col} AND c.hora >= ?)`;
+    const a = this.db.prepare(`SELECT COUNT(*) AS n FROM assinaturas s WHERE ${fora('s.id')}`).get(ini, fim) as { n: number };
+    const m = this.db.prepare('SELECT COUNT(*) AS n FROM amostras WHERE ts >= ? AND ts < ?').get(ini, fim) as { n: number };
+    const f = (tudo
+      ? this.db.prepare('SELECT COUNT(*) AS n FROM achados').get()
+      : this.db.prepare(`SELECT COUNT(*) AS n FROM achados a WHERE a.assinatura IS NOT NULL AND ${fora('a.assinatura')}`).get(ini, fim)) as { n: number };
+    return {
+      ocorrencias: Number(c.n), linhas: Number(c.linhas), assinaturas: Number(a.n), amostras: Number(m.n), achados: Number(f.n),
+      ...(c.desde ? { desde: c.desde } : {}), ...(c.ate ? { ate: c.ate } : {}),
+    };
+  }
+
+  /** Começo da última limpeza da retenção (as exclusões à mão não adiam a próxima automática). */
+  lastRetentionStart(): string | undefined {
+    return (this.db.prepare(`SELECT inicio FROM limpezas WHERE tipo = 'retencao' ORDER BY id DESC LIMIT 1`).get() as { inicio: string } | undefined)?.inicio;
+  }
+
   /**
    * Apaga o que for anterior ao corte em lotes pequenos (cada lote é uma transação curta) e
    * devolve a vez entre eles: a coleta e as telas continuam usando o banco. Registra a limpeza.
    */
-  async cleanup(corteHora: string, opts: { origem: 'auto' | 'manual'; lote?: number; agora?: () => Date; ceder?: () => Promise<void> }): Promise<CleanupRun> {
+  cleanup(corteHora: string, opts: { origem: 'auto' | 'manual'; lote?: number; agora?: () => Date; ceder?: () => Promise<void> }): Promise<CleanupRun> {
+    return this.apagar('retencao', opts.origem, TUDO_INI, corteHora, opts);
+  }
+
+  /**
+   * Exclusão à mão: os dias de um período ou tudo, em lotes como a retenção. O cursor da coleta não
+   * volta: o que foi apagado não é baixado de novo. O começo do histórico contínuo passa para depois
+   * do trecho apagado, para os detectores não verem tudo como novo.
+   * Período: os ids já contados (`docs_vistos`) ficam, senão a releitura da coleta contaria de novo
+   * o fim da última janela. Tudo: os ids saem também e a releitura recomeça do cursor.
+   */
+  deleteLogs(alvo: LogDeleteTarget, opts: { lote?: number; agora?: () => Date; ceder?: () => Promise<void> } = {}): Promise<CleanupRun> {
+    const [ini, fim] = deleteTargetHours(alvo);
+    return this.apagar(alvo.tipo, 'manual', ini, fim, opts);
+  }
+
+  private async apagar(tipo: CleanupKind, origem: 'auto' | 'manual', ini: string, fim: string,
+    opts: { lote?: number; agora?: () => Date; ceder?: () => Promise<void> }): Promise<CleanupRun> {
     const lote = opts.lote ?? 5000;
     const agora = opts.agora ?? (() => new Date());
     const ceder = opts.ceder ?? (() => new Promise<void>((ok) => setImmediate(ok)));
-    const id = Number(this.db.prepare('INSERT INTO limpezas(origem, inicio, corte) VALUES (?, ?, ?)').run(opts.origem, agora().toISOString(), corteHora).lastInsertRowid);
-    const detalhe: Record<string, number> = { contagens: 0, contagens_dia: 0, amostras: 0, ruido: 0, assinaturas: 0, achados: 0 };
+    const tudo = tipo === 'tudo';
+    // retenção e tudo gravam "o que era anterior a" (tudo: a próxima hora); o período grava início e fim
+    const corte = tipo === 'periodo' ? ini : tudo ? horaUtc(agora().getTime() + 3600e3) : fim;
+    const id = Number(this.db.prepare('INSERT INTO limpezas(origem, tipo, inicio, corte, ate) VALUES (?, ?, ?, ?, ?)')
+      .run(origem, tipo, agora().toISOString(), corte, tipo === 'periodo' ? fim : null).lastInsertRowid);
+    const detalhe: Record<string, number> = { contagens: 0, contagens_dia: 0, amostras: 0, ruido: 0, assinaturas: 0, achados: 0, ...(tudo ? { docs_vistos: 0 } : {}) };
     const emLotes = async (tabela: string, sql: string, ...args: (string | number)[]) => {
       const st = this.db.prepare(sql);
       for (;;) {
@@ -770,18 +864,59 @@ export class LogStore {
         await ceder();
       }
     };
+    // período: quanto cada tipo de erro perde (o total dos que ficam encolhe na mesma medida)
+    const perdas = tipo === 'periodo'
+      ? this.db.prepare('SELECT assinatura, SUM(n) AS n FROM contagens WHERE hora >= ? AND hora < ? GROUP BY assinatura').all(ini, fim) as { assinatura: string; n: number }[]
+      : [];
     try {
-      await emLotes('contagens', 'DELETE FROM contagens WHERE rowid IN (SELECT rowid FROM contagens WHERE hora < ? LIMIT ?)', corteHora);
-      const corteDia = localDayOfUtcHour(corteHora);
-      for (const { dia } of this.db.prepare('SELECT DISTINCT dia FROM contagens_dia WHERE dia < ?').all(corteDia) as { dia: string }[]) {
-        detalhe.contagens_dia! += Number(this.db.prepare('DELETE FROM contagens_dia WHERE dia = ?').run(dia).changes);
+      if (tudo) {
+        // tabela inteira: o SQLite esvazia sem visitar linha por linha (milhões de ids em menos de um segundo),
+        // uma tabela por vez, devolvendo a vez entre elas; os ids já vistos só serviam à releitura (ver o cursor abaixo)
+        for (const t of ['contagens', 'contagens_dia', 'amostras', 'ruido', 'assinaturas', 'achados', 'docs_vistos']) {
+          detalhe[t] = Number(this.db.prepare(`DELETE FROM ${t}`).run().changes);
+          await ceder();
+        }
+      } else {
+        await emLotes('contagens', 'DELETE FROM contagens WHERE rowid IN (SELECT rowid FROM contagens WHERE hora >= ? AND hora < ? LIMIT ?)', ini, fim);
+        // retenção: tudo o que é anterior ao corte
+        const diaIni = ini === TUDO_INI ? TUDO_INI : localDayOfUtcHour(ini);
+        const diaFim = localDayOfUtcHour(fim);
+        for (const { dia } of this.db.prepare('SELECT DISTINCT dia FROM contagens_dia WHERE dia >= ? AND dia < ?').all(diaIni, diaFim) as { dia: string }[]) {
+          detalhe.contagens_dia! += Number(this.db.prepare('DELETE FROM contagens_dia WHERE dia = ?').run(dia).changes);
+          await ceder();
+        }
+        await emLotes('amostras', 'DELETE FROM amostras WHERE rowid IN (SELECT rowid FROM amostras WHERE ts >= ? AND ts < ? LIMIT ?)', ini, fim);
+        await emLotes('ruido', 'DELETE FROM ruido WHERE rowid IN (SELECT rowid FROM ruido WHERE hora >= ? AND hora < ? LIMIT ?)', ini, fim);
+        await emLotes('assinaturas', `DELETE FROM assinaturas WHERE rowid IN (SELECT s.rowid FROM assinaturas s
+          WHERE NOT EXISTS (SELECT 1 FROM contagens c WHERE c.assinatura = s.id) LIMIT ?)`);
+        if (tipo === 'retencao') {
+          detalhe.achados = Number(this.db.prepare(`DELETE FROM achados WHERE atualizado_em < ? AND status IN ('corrigido', 'ignorado', 'visto')`).run(fim).changes);
+        } else {
+          detalhe.achados = Number(this.db.prepare(`DELETE FROM achados WHERE assinatura IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM assinaturas s WHERE s.id = achados.assinatura)`).run().changes);
+        }
+      }
+      // os tipos de erro que ficam: total menos o que saiu; a última vez de novo se caía no trecho. A primeira vez
+      // fica, como na retenção: um erro que começou no trecho apagado e continuou depois não vira "novo"
+      const fimIso = `${fim}:00:00.000Z`;
+      const ajustar = this.db.prepare(`UPDATE assinaturas SET total = MAX(0, total - ?),
+        ultima_vez = CASE WHEN ultima_vez >= ? AND ultima_vez < ?
+          THEN COALESCE((SELECT MAX(hora) FROM contagens c WHERE c.assinatura = assinaturas.id) || ':00:00.000Z', ultima_vez) ELSE ultima_vez END
+        WHERE id = ?`);
+      for (let i = 0; i < perdas.length; i += 500) {
+        this.transaction(() => { for (const p of perdas.slice(i, i + 500)) ajustar.run(Number(p.n), ini, fimIso, p.assinatura); });
         await ceder();
       }
-      await emLotes('amostras', 'DELETE FROM amostras WHERE rowid IN (SELECT rowid FROM amostras WHERE ts < ? LIMIT ?)', corteHora);
-      await emLotes('ruido', 'DELETE FROM ruido WHERE rowid IN (SELECT rowid FROM ruido WHERE hora < ? LIMIT ?)', corteHora);
-      await emLotes('assinaturas', `DELETE FROM assinaturas WHERE rowid IN (SELECT s.rowid FROM assinaturas s
-        WHERE NOT EXISTS (SELECT 1 FROM contagens c WHERE c.assinatura = s.id) LIMIT ?)`);
-      detalhe.achados = Number(this.db.prepare(`DELETE FROM achados WHERE atualizado_em < ? AND status IN ('corrigido', 'ignorado', 'visto')`).run(corteHora).changes);
+      if (tudo) {
+        // sem ids guardados, a releitura recomeça do cursor (sem contar de novo o que já tinha sido visto)
+        this.db.prepare('UPDATE cursores SET inicio = ate').run();
+      } else if (tipo === 'periodo') {
+        // só nas fontes cujo histórico coletado cruza o trecho: o histórico contínuo recomeça depois dele,
+        // e perto do cursor a releitura continua valendo
+        this.db.prepare(`UPDATE cursores SET inicio = MAX(inicio, MIN(?, strftime('%Y-%m-%dT%H:%M:%fZ', ate, '-${RELEITURA_MIN} minutes')))
+          WHERE ? > inicio AND ? < ate`).run(fimIso, fimIso, `${ini}:00:00.000Z`);
+      }
+      if (tudo) this.setMeta('rollup_desde', ROLLUP_COMPLETO);
       this.db.prepare('DELETE FROM coletas WHERE id NOT IN (SELECT id FROM coletas ORDER BY id DESC LIMIT 50)').run();
       this.db.prepare('DELETE FROM limpezas WHERE id NOT IN (SELECT id FROM limpezas ORDER BY id DESC LIMIT 100)').run();
       const removidos = detalhe.contagens! + detalhe.amostras! + detalhe.assinaturas!;
@@ -793,10 +928,16 @@ export class LogStore {
     return this.cleanupRuns(1)[0]!;
   }
 
+  /** Devolve ao disco o espaço livre (depois de apagar tudo, o banco quase vazio copia rápido). */
+  compact() {
+    this.db.exec('VACUUM');
+    this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  }
+
   cleanupRuns(limite = 10): CleanupRun[] {
     return (this.db.prepare('SELECT * FROM limpezas ORDER BY id DESC LIMIT ?').all(limite) as Record<string, unknown>[]).map((r) => ({
-      id: Number(r.id), origem: r.origem as 'auto' | 'manual', inicio: String(r.inicio), ...(r.fim ? { fim: String(r.fim) } : {}),
-      corte: String(r.corte), removidos: Number(r.removidos), detalhe: JSON.parse(String(r.detalhe)) as Record<string, number>,
+      id: Number(r.id), origem: r.origem as 'auto' | 'manual', tipo: (r.tipo ?? 'retencao') as CleanupKind, inicio: String(r.inicio), ...(r.fim ? { fim: String(r.fim) } : {}),
+      corte: String(r.corte), ...(r.ate ? { ate: String(r.ate) } : {}), removidos: Number(r.removidos), detalhe: JSON.parse(String(r.detalhe)) as Record<string, number>,
       ...(r.erro ? { erro: String(r.erro) } : {}),
     }));
   }
