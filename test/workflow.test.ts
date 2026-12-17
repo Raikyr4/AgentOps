@@ -4,7 +4,8 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  conditionFields, describeCondition, evalCondition, extractAnswers, fromExpression, fromTemplate, parseCondition, parseFields,
+  conditionAvailability, conditionFields, describeCondition, evalCondition, extractAnswers, freeFieldName, fromExpression, fromTemplate,
+  parseCondition, parseFields, priorFields,
 } from '../src/core/workflow.ts';
 import { parseWorkflow, serializeWorkflow } from '../src/core/config.ts';
 import { Store } from '../src/core/db.ts';
@@ -60,6 +61,49 @@ test('formato antigo: expressão vira regras, mistura de e/ou continua expressã
     instrucao: 'Teste a correção de:\nO backend disse:', recebe: ['pedido', 'anterior'],
   });
   assert.deepEqual(fromTemplate('Revise com nota {{nota}}.'), { instrucao: 'Revise com nota `nota`.', recebe: ['respostas'] });
+});
+
+test('condição no editor: o primeiro passo nunca tem, e sem respostas acima diz o passo de cima', () => {
+  assert.deepEqual(conditionAvailability([{ respostas: [{ nome: 'ok', tipo: 'sim/nao' }] }], 0), { ok: false, motivo: 'primeiro-passo' });
+  // O caso mais comum: nenhum passo de cima pede respostas. Antes o "+ Condição" ficava desligado sem explicação.
+  assert.deepEqual(conditionAvailability([{}, {}, {}], 2), { ok: false, motivo: 'sem-respostas', passo: 2 });
+  assert.deepEqual(conditionAvailability([{ respostas: [] }, {}], 1), { ok: false, motivo: 'sem-respostas', passo: 1 });
+  // Respostas de passos de baixo não contam.
+  assert.deepEqual(conditionAvailability([{}, {}, { respostas: [{ nome: 'ok', tipo: 'sim/nao' }] }], 1), { ok: false, motivo: 'sem-respostas', passo: 1 });
+});
+
+test('condição no editor: campo sem nome aponta o passo dele, e texto não entra em condição', () => {
+  // "+ Respostas" cria o campo sem nome: até ganhar nome, ele não serve e o motivo diz onde está.
+  assert.deepEqual(conditionAvailability([{ respostas: [{ nome: '', tipo: 'sim/nao' }] }, {}], 1), { ok: false, motivo: 'campo-sem-nome', passo: 1 });
+  assert.deepEqual(conditionAvailability([{ respostas: [{ nome: '  ', tipo: 'numero' }] }, { respostas: [{ nome: 'resumo', tipo: 'texto' }] }, {}], 2),
+    { ok: false, motivo: 'campo-sem-nome', passo: 1 });
+  // O mais perto de baixo para cima vence.
+  assert.deepEqual(conditionAvailability([{ respostas: [{ nome: '', tipo: 'sim/nao' }] }, { respostas: [{ nome: '', tipo: 'opcoes' }] }, {}], 2),
+    { ok: false, motivo: 'campo-sem-nome', passo: 2 });
+  // Só texto (com ou sem nome): dar nome não resolve, o motivo é o tipo.
+  assert.deepEqual(conditionAvailability([{ respostas: [{ nome: 'resumo', tipo: 'texto' }] }, {}, {}], 2), { ok: false, motivo: 'so-texto', passo: 1 });
+  assert.deepEqual(conditionAvailability([{ respostas: [{ nome: '', tipo: 'texto' }] }, {}], 1), { ok: false, motivo: 'so-texto', passo: 1 });
+  // Mesmo nome mais abaixo como texto esconde o sim/não de cima (o mais novo vence, como ao rodar).
+  assert.deepEqual(conditionAvailability([{ respostas: [{ nome: 'x', tipo: 'sim/nao' }] }, { respostas: [{ nome: 'x', tipo: 'texto' }] }, {}], 2),
+    { ok: false, motivo: 'so-texto', passo: 2 });
+});
+
+test('condição no editor: com campo sim/não, número ou opções acima, dá para montar as regras', () => {
+  const passos = [
+    { respostas: [{ nome: 'corrigido', tipo: 'sim/nao' as const }, { nome: 'resumo', tipo: 'texto' as const }, { nome: '', tipo: 'numero' as const }] },
+    { respostas: [{ nome: 'status', tipo: 'opcoes' as const, opcoes: ['ok', 'falhou'] }] },
+    {},
+  ];
+  const a = conditionAvailability(passos, 2);
+  assert.equal(a.ok, true);
+  assert.deepEqual(a.ok && a.campos, [
+    { nome: 'corrigido', tipo: 'sim/nao', passo: 1 },
+    { nome: 'status', tipo: 'opcoes', opcoes: ['ok', 'falhou'], passo: 2 },
+  ]);
+  assert.deepEqual(priorFields(passos, 1).map((f) => f.nome), ['corrigido', 'resumo']);
+  // O atalho "Pedir uma resposta sim/não" usa um nome que nenhum passo usa ainda.
+  assert.equal(freeFieldName([{}, {}], 'seguir'), 'seguir');
+  assert.equal(freeFieldName([{ respostas: [{ nome: 'seguir', tipo: 'sim/nao' }] }, { respostas: [{ nome: 'seguir_2', tipo: 'texto' }] }], 'seguir'), 'seguir_3');
 });
 
 test('respostas: lê o último bloco JSON, converte tipos e limpa o texto', () => {

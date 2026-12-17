@@ -285,6 +285,49 @@ export function describeCondition(c: Condition): string {
   return c.regras.map((r) => `${r.campo} ${OP_LABEL[r.op]} ${formatValue(r.valor)}`).join(liga);
 }
 
+/** Campo respondido por um passo de cima; `passo` conta a partir de 1. */
+export type PriorField = AnswerField & { passo: number };
+
+/** Campos que os passos antes de `i` respondem, o mais novo vencendo quando o nome se repete. Campo sem nome fica de fora. */
+export function priorFields(passos: readonly { respostas?: AnswerField[] }[], i: number): PriorField[] {
+  const map = new Map<string, PriorField>();
+  passos.slice(0, i).forEach((q, j) => (q.respostas ?? []).filter((f) => f.nome.trim()).forEach((f) => map.set(f.nome, { ...f, passo: j + 1 })));
+  return [...map.values()];
+}
+
+export type ConditionAvailability =
+  | { ok: true; campos: PriorField[] }
+  | { ok: false; motivo: 'primeiro-passo' }
+  | { ok: false; motivo: 'sem-respostas' | 'campo-sem-nome' | 'so-texto'; passo: number };
+
+/**
+ * Se o passo `i` (a partir de 0) pode ter condição. A condição só usa respostas sim/não, número ou
+ * opções dos passos de cima (`campos`). Quando não dá, `motivo` diz o que falta e `passo` (a partir de 1)
+ * aponta onde resolver: o passo com o campo sem nome, o passo com as respostas de texto ou o passo logo acima.
+ */
+export function conditionAvailability(passos: readonly { respostas?: AnswerField[] }[], i: number): ConditionAvailability {
+  if (i <= 0) return { ok: false, motivo: 'primeiro-passo' };
+  const campos = priorFields(passos, i).filter((f) => f.tipo !== 'texto');
+  if (campos.length) return { ok: true, campos };
+  // O passo mais perto (de baixo para cima) que tem um campo assim, contando a partir de 1; 0 se nenhum tem.
+  const perto = (teste: (f: AnswerField) => boolean) => passos.slice(0, i).findLastIndex((q) => (q.respostas ?? []).some(teste)) + 1;
+  const semNome = perto((f) => !f.nome.trim() && f.tipo !== 'texto');
+  if (semNome) return { ok: false, motivo: 'campo-sem-nome', passo: semNome };
+  // Sobrou algum campo: todos são de texto (com ou sem nome), que não entram em condições.
+  const texto = perto(() => true);
+  if (texto) return { ok: false, motivo: 'so-texto', passo: texto };
+  return { ok: false, motivo: 'sem-respostas', passo: i };
+}
+
+/** Nome livre para um campo novo: `base`, senão `base_2`, `base_3`... (únicos em todos os passos). */
+export function freeFieldName(passos: readonly { respostas?: AnswerField[] }[], base: string): string {
+  const usados = new Set(passos.flatMap((p) => (p.respostas ?? []).map((f) => f.nome.trim())));
+  if (!usados.has(base)) return base;
+  let n = 2;
+  while (usados.has(`${base}_${n}`)) n++;
+  return `${base}_${n}`;
+}
+
 /**
  * Problema de uma regra frente ao campo que ela usa (tipo, operador, opção que não existe).
  * `field` undefined: nenhum passo anterior responde o campo.
