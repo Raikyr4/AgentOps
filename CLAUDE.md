@@ -241,6 +241,8 @@ Regras:
   As setas do período andam uma semana, um mês ou a mesma quantidade de dias (`shiftPeriod`) e não passam de hoje.
 - Retenção (`retencao` na configuração): 7 a 365 dias, limpeza automática opcional a cada 6 h a 7 dias, só com o app aberto. A limpeza apaga em lotes de 5 mil linhas,
   cedendo a vez entre lotes, e registra em `limpezas` quando rodou e quantas linhas saíram. Reduzir a retenção pede confirmação com o que vai sumir.
+- Na tela de fontes, o nome é só um apelido (o id fica ao renomear) e não filtra nada: quem escolhe os logs é o índice; filtrar por campo do log
+  (`fonte: vendas`) é na consulta do filtro da coleta.
 
 ### Agentes que caçam e previnem bugs
 

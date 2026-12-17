@@ -225,7 +225,7 @@ Novo, pico, regressão e canário esperam 48 h de histórico. Erro novo, regress
 1. **Kibana ou Elasticsearch**: o AgentOps só lê. Kibana usa `POST /internal/search/es`; Elasticsearch usa `/<índice>/_search`.
 2. **Usuário e senha**: com usuário, Basic; só a senha, ApiKey. A senha vai para o cofre do sistema e nunca volta para a tela nem para os agentes.
 3. **Testar conexão**: confere o endereço e a credencial antes de salvar.
-4. **Fontes de logs**: um padrão de índice por fonte. Com índices mensais, use `{AAAA.MM}`: o AgentOps consulta só os meses da janela.
+4. **Fontes de logs**: um padrão de índice por fonte. É o índice que escolhe quais logs entram; o apelido ao lado só identifica a fonte nas telas e não filtra nada. Para filtrar por um campo do log (por exemplo `fonte: vendas`), use a consulta do [filtro da coleta](#filtro-da-coleta). Com índices mensais, use `{AAAA.MM}`: o AgentOps consulta só os meses da janela.
 5. **Descobrir pelos logs**: lê um log real e sugere os campos. Os padrões seguem o ECS (`@timestamp`, `message`, `log.level`, `service.environment`...).
 6. **Salvar**.
 

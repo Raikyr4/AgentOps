@@ -1,5 +1,9 @@
 # Changelog
 
+## Não publicado
+
+- Logs: na tela de fontes, o nome virou "apelido", com o aviso de que ele não filtra nada: quem escolhe os logs é o índice, e filtrar por um campo do log (como `fonte: vendas`) é no filtro da coleta.
+
 ## 0.13.0
 
 - Editor de workflows: "+ Condição" sempre clicável. Quando ainda não dá para criar a condição, o botão explica o motivo: primeiro passo, campo sem nome, só campos de texto ou nenhum passo anterior com respostas. Neste último caso há um atalho que pede ao passo anterior uma resposta sim/não. Um passo que vira o primeiro perde a condição.

@@ -210,7 +210,8 @@ export function LogsSettings({ onSaved }: { onSaved: () => void }) {
         <div className="flex flex-col gap-2">
           {cfg.fontes.map((f, i) => (
             <div key={i} className="flex items-center gap-2">
-              <Input value={f.nome} onChange={(e) => setFonte(i, { nome: e.target.value })} placeholder="Nome (api, web...)" className="w-[130px] shrink-0" />
+              <Input value={f.nome} onChange={(e) => setFonte(i, { nome: e.target.value })} placeholder="Apelido (api, web...)" aria-label="Apelido da fonte"
+                title="Só um nome para reconhecer a fonte nas telas. Não filtra nada: quem escolhe os logs é o índice." className="w-[130px] shrink-0" />
               <Input value={f.indice} onChange={(e) => setFonte(i, { indice: e.target.value })} placeholder="logs-app-* ou logs-app-{AAAA.MM}-*" className="min-w-0 flex-1 font-mono text-sm" />
               <Switch checked={f.ativo} onChange={(v) => setFonte(i, { ativo: v })} label="Coletar esta fonte" />
               <button onClick={() => set('fontes', cfg.fontes.filter((_, j) => j !== i))} title="Remover fonte (apaga o histórico dela)"
@@ -220,7 +221,11 @@ export function LogsSettings({ onSaved }: { onSaved: () => void }) {
             </div>
           ))}
         </div>
-        <p className="px-1 text-xs text-text-dim">Cada fonte é um padrão de índice. Com índices mensais, use {'{AAAA.MM}'}: o AgentOps consulta só os meses da janela, bem mais rápido.</p>
+        <p className="px-1 text-xs text-text-dim">
+          Cada fonte é um padrão de índice: é ele que escolhe quais logs entram. O apelido só identifica a fonte nas telas (renomear não perde o histórico)
+          e não filtra nada. Para filtrar por um campo do log, como <code className="font-mono">fonte: vendas</code>, use a consulta do Filtro da coleta.
+          Com índices mensais, use {'{AAAA.MM}'}: o AgentOps consulta só os meses da janela, bem mais rápido.
+        </p>
       </Section>
 
       <Section title="Filtro da coleta" action={<span className="text-xs text-text-dim">roda no Elasticsearch</span>}>
