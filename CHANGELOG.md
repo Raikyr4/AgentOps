@@ -1,6 +1,6 @@
 # Changelog
 
-## Não publicado
+## 0.14.0
 
 - Logs: apagar os logs guardados na máquina na hora, sem esperar a retenção, em **Configurar Kibana → Apagar logs desta máquina**:
   - **Apagar um período**: atalhos (hoje, semana, 7 dias, 30 dias, mês atual) ou datas, com a prévia do que sai;
