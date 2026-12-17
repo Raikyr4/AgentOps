@@ -46,6 +46,8 @@ Fora (não implementar):
 - Layout em duas colunas:
   - Esquerda: trilho de abas na ordem Agentes, Skills, Workflows, Agenda, Projetos, Logs, Ambientes e Qualidade (o foco é criar agentes e workflows; as conversas por projeto vêm depois, e o app abre em Agentes), lista do item selecionado abaixo, botão "Carregar" fixo no rodapé com indicador de atualização disponível.
   - Direita: conteúdo. Projetos → chat com seletor de agente ou workflow. Agentes → formulário. Workflows → lista de passos reordenável.
+  - Topo do conteúdo (`ViewHeader`): voltar, avançar e recarregar (`src/renderer/src/lib/nav.tsx`, histórico no `App.tsx`). Alt+Seta e os botões laterais do
+    mouse andam no histórico (tela, filtros e período dos logs); F5 relê os dados e monta de novo só as telas de dados (o Ctrl+R do Electron recarrega a janela).
 - Tema escuro por padrão, cores definidas como tokens (canvas, sidebar, surface, text, textMuted, border, accent, success, warning, danger).
 
 ## Pastas de agentes (versionadas em cada pasta)
@@ -178,7 +180,8 @@ Regras:
   Nunca voltam para a interface, nunca vão para log nem para o ambiente dos agentes.
 - Logs: configuração em `logs` nos ajustes; dados em `logs.db` (pasta do app), separado do banco principal, com retenção configurável (padrão 45 dias).
   Guarda só contagem por hora e até N amostras por erro e dia, já mascaradas (CPF, CNPJ, PIS, e-mail, usuário, senhas e tokens).
-- Ícones escolhidos (por erro, por tipo de erro e por cliente, imagem já reduzida a 96 px): `icones` nos ajustes (`src/main/icons.ts`).
+- Ícones escolhidos (por erro, por tipo de erro, por categoria e por cliente, imagem já reduzida a 96 px): `icones` nos ajustes (`src/main/icons.ts`).
+  Ordem do ícone de um erro: o do erro, o do tipo, o escolhido para a categoria, o padrão da categoria e, por fim, o da severidade. A cor vem sempre da severidade.
 - SonarQube: configuração em `sonar` nos ajustes (URL, organização, projetos ligados a pastas, intervalo); cópia da última análise em `sonar.db` (pasta do app).
 
 ## Regras de execução
@@ -222,12 +225,20 @@ Regras:
 - Esquema do `logs.db` versionado por `PRAGMA user_version`, com migrações de ida e volta em `MIGRACOES` (`store.ts`), cada uma numa transação.
   A v1 cria `contagens_dia` (rollup por dia de São Paulo, montado aos poucos do dia mais novo para o mais antigo; `meta.rollup_desde` diz até onde
   já cobre), `assinaturas.severidade`, índices de cobertura e as tabelas `meta` e `limpezas`. Volta para a v0 sem perder as contagens por hora.
+  A v2 cria `assinaturas.categoria` (com índice) e classifica as assinaturas que já existem; a volta tira só a coluna.
 - Severidade derivada por regras (`classifySeverity` em `src/shared/severity.ts`): nível do log, tipo da exceção e mensagem; crítica, alta, média ou baixa.
   Fica gravada na assinatura e só sobe. Sem ícone escolhido, o erro usa o ícone padrão da severidade.
+- Categoria derivada por regras (`classifyCategory` em `src/shared/category.ts`): tipo da exceção raiz, depois a mensagem, depois tipos genéricos
+  (`InvalidOperation`, `IllegalState`) e por fim os métodos do stack. 14 categorias, cada uma com ícone padrão; `outros` usa o da severidade.
+  Ao mudar as regras, suba `CATEGORY_RULES_VERSION`: o `logs.db` guarda a versão em `meta.categoria_regras` e reclassifica tudo ao abrir.
+- Clientes de um erro: por ambiente + tenant (o mesmo número em outro ambiente é outro cliente), com o nome do cadastro ou o que os logs trazem
+  (`tenantNames` em `clients.ts`, também pelos outros nomes do mesmo ambiente no cadastro). Os cards da tela do erro contam pelo `alcance`
+  (`store.reach`, distintos sem "N/A"); as listas vêm cortadas nos maiores (100 ambientes e versões, 200 servidores, 500 clientes).
 - Painel (`panel.ts`): período em dias inteiros no fuso America/Sao_Paulo (`src/shared/period.ts`), semana de segunda a domingo; abre na semana atual.
   Atalhos hoje, semana, 7 dias, 30 dias e mês atual, ou intervalo. O período anterior tem a mesma duração (semana passada, mês passado até o mesmo dia).
   Dias inteiros saem do rollup e o resto da tabela por hora. Agregações e lista paginada (`signaturePage`, 25/50/100, por frequência ou impacto) saem prontas
-  do processo principal; nada é filtrado no renderer. Clicar na severidade, num ambiente, numa célula do mapa de calor ou em "erros novos" vira filtro.
+  do processo principal; nada é filtrado no renderer. Clicar na severidade, numa categoria, num ambiente, numa célula do mapa de calor ou em "erros novos" vira filtro.
+  As setas do período andam uma semana, um mês ou a mesma quantidade de dias (`shiftPeriod`) e não passam de hoje.
 - Retenção (`retencao` na configuração): 7 a 365 dias, limpeza automática opcional a cada 6 h a 7 dias, só com o app aberto. A limpeza apaga em lotes de 5 mil linhas,
   cedendo a vez entre lotes, e registra em `limpezas` quando rodou e quantas linhas saíram. Reduzir a retenção pede confirmação com o que vai sumir.
 

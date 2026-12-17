@@ -48,6 +48,8 @@ No macOS e no Linux não há senha: entra só o usuário do sistema.
 7. **Uso das contas**: um anel por conta, com quanto ainda resta do limite.
 8. **Contas**: logins do Claude Code e do Codex, GitHub, permissão e sessão.
 
+No topo de cada tela ficam **voltar**, **avançar** e **recarregar**, como num navegador. Atalhos: Alt+Seta para a esquerda ou para a direita, os botões laterais do mouse e F5. O histórico guarda a tela, os filtros e o período dos logs. Recarregar relê os dados da tela; um formulário em edição continua como está.
+
 ## 3. Pastas de agentes
 
 ![Agentes agrupados por pasta e o campo Pasta no formulário de um agente novo](images/tour/02-pastas.png)
@@ -175,14 +177,14 @@ A agenda só roda com o AgentOps aberto. Cada disparo abre uma conversa nova ("n
 
 ![Painel de logs com filtros, totais, gráfico por hora e radar de achados](images/tour/15-logs-painel.png)
 
-1. **Período e coleta**: o painel abre na semana atual (de segunda a domingo, no horário de Brasília). Os atalhos são Hoje, Esta semana, 7 dias, 30 dias e Mês atual; **Intervalo** escolhe as datas. **Coletar** busca os erros novos; a coleta automática roda no intervalo configurado, com o app aberto.
-2. **Filtros**: busca por exceção, mensagem, método ou arquivo; menus de ambiente, severidade, versão e fonte; agrupar com stack ou só pela mensagem; só os novos. Os filtros rodam no banco local, sem consultar o Kibana de novo.
+1. **Período e coleta**: o painel abre na semana atual (de segunda a domingo, no horário de Brasília). A faixa do período fica fixa no topo: atalhos Hoje, Esta semana, 7 dias, 30 dias e Mês atual, setas para o período anterior e o seguinte e, clicando nas datas, um intervalo. **Coletar** busca os erros novos; a coleta automática roda no intervalo configurado, com o app aberto.
+2. **Filtros**: busca por exceção, mensagem, método ou arquivo; menus de ambiente, severidade, categoria, versão e fonte; agrupar com stack ou só pela mensagem; só os novos. Os filtros rodam no banco local, sem consultar o Kibana de novo.
 3. **Indicadores**: ocorrências, tipos de erro, erros novos, ambientes afetados (e clientes) e média por hora. Cada um mostra a variação contra o período anterior de mesma duração. Não há taxa de erro porque só os erros são coletados.
 4. **Volume por severidade**: barras por hora (até 7 dias) ou por dia, empilhadas em crítica, alta, média e baixa. Clicar numa barra abre aquele dia; clicar na legenda filtra a severidade.
-5. **Por severidade e por ambiente**: clique numa linha para filtrar.
+5. **Por severidade, por categoria e por ambiente**: clique numa linha para filtrar. A categoria vem de regras sobre a exceção, a mensagem e o stack (banco de dados, rede, tempo esgotado, acesso, nulo, dados, arquivo, recursos, configuração, concorrência, código, negócio, alerta).
 6. **Quando acontece**: mapa de calor com o dia da semana e a hora. Clicar numa célula mostra só os erros daquela hora.
 7. **Radar de achados**: o que merece atenção, com uma nota de prioridade.
-8. **Erros do período**: a lista paginada, por frequência ou por impacto (severidade x alcance em ambientes e clientes). O ícone de cada erro é o escolhido para ele ou para o tipo; sem escolha, vale o da severidade.
+8. **Erros do período**: a lista paginada, por frequência ou por impacto (severidade x alcance em ambientes e clientes). O ícone de cada erro é o escolhido para ele, para o tipo ou para a categoria; sem escolha, vale o da categoria e, em "Outros", o da severidade.
 9. **Montar o time**: pede a pasta e cria nela, sem commit, os agentes `cacador-de-bugs` e `revisor-preventivo` e o workflow `caca-bugs` (só os que faltarem).
 
 Tipos de achado:
@@ -209,12 +211,12 @@ Novo, pico, regressão e canário esperam 48 h de histórico. Erro novo, regress
 ![Detalhe de um erro com o achado, o alcance, os frames e onde acontece](images/tour/17-logs-erro.png)
 
 1. **Por que virou achado**: no caso de regressão, de qual versão para qual o ambiente passou e o `git log` entre elas.
-2. **Alcance**: ocorrências, ambientes, clientes e versões na janela.
+2. **Alcance**: ocorrências, ambientes, clientes e versões na janela. Clicar num card abre a lista de cada um, com quantidade, porcentagem e última vez; os clientes aparecem pelo nome. Acima ficam a categoria e a severidade do erro.
 3. **Frames do seu código**: só os frames do projeto, sem os de bibliotecas. Eles formam a assinatura junto com a exceção.
 4. **Onde acontece**: ambientes, versões, servidores e clientes, com contagem. Logo abaixo ficam amostras com CPF, CNPJ, e-mail, senhas e tokens mascarados.
 5. **Mandar para agente**: abre uma conversa no projeto com o erro e o pedido escolhido, e marca o achado como "Em análise".
 6. **Situação**: Novo, Visto, Em análise, Corrigido ou Ignorado. O ícone ao lado (sino cortado) silencia o erro: vira regra de ruído.
-7. **Ícone**: escolhe o ícone do erro num conjunto curado, só para este erro ou para todo o tipo de exceção. **Padrão** volta ao ícone da severidade.
+7. **Ícone**: escolhe o ícone do erro num conjunto curado, só para este erro, para todo o tipo de exceção ou para toda a categoria. **Padrão** volta ao ícone seguinte na ordem (tipo, categoria, severidade).
 
 ### Configurar o Kibana
 

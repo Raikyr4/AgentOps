@@ -22,6 +22,11 @@
 - Logs: o `logs.db` ganha migrações versionadas (com volta), um resumo por dia que deixa os períodos longos até 10 vezes mais rápidos e índices de cobertura. Na primeira abertura depois de atualizar, o resumo é montado aos poucos, sem travar o app.
 - Ambientes: ícone ou imagem opcional por cliente (PNG, JPEG ou WebP de até 2 MB, reduzida a 96 px). Sem escolha, mostra as iniciais.
 - Pesquisa de bibliotecas para a análise dos logs em `docs/pesquisa-bibliotecas-logs.md`.
+- Voltar, avançar e recarregar no topo de todas as telas. Atalhos: Alt+Seta, os botões laterais do mouse e F5. O histórico guarda a tela, os filtros e o período dos logs.
+- Logs: cabeçalho e seletor de período maiores. A faixa do período fica fixa no topo e tem setas para o período anterior e o seguinte (semana, mês ou a mesma quantidade de dias).
+- Logs: pré-categorização dos erros por regras (banco de dados, rede, tempo esgotado, acesso, nulo, dados, arquivo, recursos, configuração, concorrência, código, negócio, alerta). Cada categoria tem um ícone próprio, um filtro e uma distribuição no painel. O ícone pode ser trocado para a categoria inteira.
+- Logs: na tela de um erro, os cards de ocorrências, ambientes, clientes e versões abrem uma lista com cada item, quantidade, porcentagem e última vez. Os clientes aparecem pelo nome (cadastro ou o que os logs trazem), por ambiente + tenant, e os valores "N/A" não contam mais. Os números dos cards contam todos (antes paravam em 20 ou 30).
+- Ambientes: clientes do ambiente pelo nome, quando se sabe.
 
 - Contas: o "+ Conta" abre o formulário com um nome livre já preenchido (dá para trocar) e a opção de usar uma pasta de login que já existe. O botão "avançado" saiu.
 - Contas: "Renomear" no menu de cada conta. Só o nome muda: a pasta de login continua a mesma, e a conta padrão e os chats que usavam a conta passam para o nome novo.
