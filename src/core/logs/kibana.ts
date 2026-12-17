@@ -8,6 +8,8 @@ import type { CollectFilter, FieldMap, InventoryClient, InventoryHost, LogsConfi
 const H = 3600e3;
 /** Documentos por requisição (abaixo do max_result_window padrão, 10 000). */
 const PAGINA = 4000;
+/** Até onde o Elasticsearch pagina por posição (from + size), o max_result_window padrão. */
+export const JANELA_ES = 10_000;
 /** Requisições de uma janela ao mesmo tempo. */
 const PARALELO = 3;
 
@@ -304,11 +306,14 @@ export async function withRetry<T>(fn: () => Promise<T>, tentativas = 3, esperaM
 
 const totalDe = (raw: any): number => (typeof raw?.hits?.total === 'object' ? raw.hits.total.value : Number(raw?.hits?.total ?? 0));
 
+/** Intervalo do date_histogram: segundos inteiros, ou milissegundos abaixo de 1 s. */
+const intervalo = (passoMs: number) => (passoMs >= 1000 && passoMs % 1000 === 0 ? `${passoMs / 1000}s` : `${Math.max(1, Math.round(passoMs))}ms`);
+
 /** Página da coleta com a contagem por fatia junto (date_histogram), para planejar o resto sem baixar duas vezes. */
 export function pagedErrorQuery(cfg: Pick<LogsConfig, 'campos' | 'niveis'> & { filtro?: CollectFilter }, de: Date, ate: Date, passoMs: number, tamanho = PAGINA) {
   return {
     ...errorQuery(cfg, de, ate, tamanho),
-    aggs: { fatias: { date_histogram: { field: cfg.campos.timestamp, fixed_interval: `${Math.max(1, Math.round(passoMs / 1000))}s`, min_doc_count: 1 } } },
+    aggs: { fatias: { date_histogram: { field: cfg.campos.timestamp, fixed_interval: intervalo(passoMs), min_doc_count: 1 } } },
   };
 }
 
@@ -365,17 +370,41 @@ async function* inOrder<T>(tarefas: (() => Promise<T>)[], n: number): AsyncGener
 /**
  * Lê todos os erros de [de, ate). A primeira requisição já traz a contagem por minuto: se a janela
  * coube numa página, acabou; se não, as páginas saem dessa contagem (nenhum documento é baixado
- * duas vezes) e vão em paralelo. Página que cresceu entre a contagem e a busca é dividida ao meio
+ * duas vezes) e vão em paralelo. Fatia maior que a página é recontada por segundo e, se preciso,
+ * por milissegundo. Página que cresceu entre a contagem e a busca é dividida ao meio
  * (paginar com search_after perde documentos com o mesmo milissegundo sem um PIT).
+ * Mais de uma página no mesmo milissegundo: páginas por posição (from/size) até o limite do
+ * Elasticsearch (`JANELA_ES`); o que passar disso fica de fora com um aviso, sem travar a coleta.
  */
 export async function* fetchErrors(
   con: Connection, cfg: Pick<LogsConfig, 'campos' | 'niveis'> & { filtro?: CollectFilter }, fonte: LogSource, de: Date, ate: Date, esperaMs = 4000,
-  pagina = PAGINA,
+  pagina = PAGINA, avisar?: (msg: string) => void,
 ): AsyncGenerator<Occurrence[]> {
   const converter = (hits: unknown[]) => hits.map((h) => toOccurrence(h, fonte, cfg)).filter((o): o is Occurrence => o !== null);
   const buscar = (a: Date, b: Date, corpo: unknown) => withRetry(() => search(con, indicesFor(fonte.indice, a, b), corpo, 180), 4, esperaMs);
 
-  /** Uma página; se vier incompleta (chegaram documentos), divide ao meio até caber. */
+  /**
+   * Um milissegundo com mais erros que a página: não dá para dividir pelo tempo, então pagina por
+   * posição (mesma ordenação a cada página) até o limite do Elasticsearch. Repetido sai pelo id na gravação.
+   */
+  async function denso(x: Date, y: Date, primeira: unknown[], total: number): Promise<Occurrence[]> {
+    const out = converter(primeira);
+    const limite = Math.min(total, JANELA_ES);
+    for (let from = primeira.length; from < limite; from += pagina) {
+      const tamanho = Math.min(pagina, limite - from);
+      const raw = await buscar(x, y, { ...errorQuery(cfg, x, y, tamanho), from });
+      const hits: unknown[] = raw?.hits?.hits ?? [];
+      out.push(...converter(hits));
+      if (hits.length < tamanho) break;
+    }
+    if (total > JANELA_ES) {
+      avisar?.(`${total.toLocaleString('pt-BR')} erros no mesmo milissegundo (${x.toISOString()}) na fonte ${fonte.nome}: `
+        + `o Elasticsearch entrega até ${JANELA_ES.toLocaleString('pt-BR')} por consulta, ${(total - JANELA_ES).toLocaleString('pt-BR')} ficaram de fora.`);
+    }
+    return out;
+  }
+
+  /** Uma página; se vier incompleta (chegaram documentos), divide ao meio até caber ou chegar a 1 ms. */
   async function pagina1(a: Date, b: Date): Promise<Occurrence[]> {
     const out: Occurrence[] = [];
     const pilha: [Date, Date][] = [[a, b]];
@@ -383,8 +412,9 @@ export async function* fetchErrors(
       const [x, y] = pilha.pop()!;
       const raw = await buscar(x, y, errorQuery(cfg, x, y, pagina));
       const hits: unknown[] = raw?.hits?.hits ?? [];
-      if (totalDe(raw) > hits.length) {
-        if (y.getTime() - x.getTime() < 2000) throw new Error(`Mais de ${hits.length} erros em ${x.toISOString()} na fonte ${fonte.nome}.`);
+      const total = totalDe(raw);
+      if (total > hits.length) {
+        if (y.getTime() - x.getTime() <= 1) { out.push(...(await denso(x, y, hits, total))); continue; }
         const meio = new Date(Math.floor((x.getTime() + y.getTime()) / 2));
         pilha.push([meio, y], [x, meio]); // o mais antigo sai primeiro
         continue;
@@ -394,13 +424,15 @@ export async function* fetchErrors(
     return out;
   }
 
-  /** Planeja [a, b) com a contagem por fatia; fatias grandes são recontadas com passo de 1 s. */
+  /** Planeja [a, b) com a contagem por fatia; fatias grandes são recontadas por segundo e depois por milissegundo. */
   async function planejar(a: Date, b: Date, buckets: Bucket[], passoMs: number): Promise<[Date, Date][]> {
     const { paginas, grandes } = planPages(buckets, passoMs, a, b, pagina);
     for (const [x, y] of grandes) {
-      if (passoMs <= 1000) { paginas.push([x, y]); continue; }
-      const raw = await buscar(x, y, { ...pagedErrorQuery(cfg, x, y, 1000, 0), _source: false });
-      paginas.push(...(await planejar(x, y, bucketsDe(raw), 1000)));
+      // 1 ms ainda maior que a página: vai inteiro (pagina1 trata o milissegundo cheio)
+      if (passoMs <= 1) { paginas.push([x, y]); continue; }
+      const menor = passoMs > 1000 ? 1000 : 1;
+      const raw = await buscar(x, y, { ...pagedErrorQuery(cfg, x, y, menor, 0), _source: false });
+      paginas.push(...(await planejar(x, y, bucketsDe(raw), menor)));
     }
     return paginas.sort((p, q) => p[0].getTime() - q[0].getTime());
   }

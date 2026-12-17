@@ -77,10 +77,13 @@ export async function collect(opts: {
     // relê um pedaço antes do cursor: documentos atrasados entram, os já contados saem pelo id
     let de = new Date(cur ? Math.max(Date.parse(cur.inicio), Date.parse(cur.ate) - RELEITURA_MIN * MIN) : Date.parse(inicioHist));
     let daFonte = 0;
+    // o mesmo aviso (milissegundo cheio) volta na releitura: uma vez por coleta basta
+    const avisos = new Set<string>();
+    const avisar = (m: string) => { if (!avisos.has(m)) { avisos.add(m); total.avisos.push(m); } };
     const baixar = (a: Date, b: Date) => {
       const p = (async () => {
         const lote: Occurrence[] = [];
-        for await (const parte of fetchErrors(con, cfg, fonte, a, b, opts.esperaMs)) lote.push(...parte);
+        for await (const parte of fetchErrors(con, cfg, fonte, a, b, opts.esperaMs, undefined, avisar)) lote.push(...parte);
         return lote;
       })();
       p.catch(() => {}); // quem espera é o laço; sem isso, a janela adiantada que falha vira rejeição solta

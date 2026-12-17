@@ -168,13 +168,17 @@ function fakeCluster(docs: { ts: string; msg: string; amb: string; host: string;
     const fatias = body.aggs?.fatias?.date_histogram;
     let aggregations: unknown;
     if (fatias) {
-      const passo = Number.parseInt(fatias.fixed_interval, 10) * 1000;
+      const [, num, unidade] = /^(\d+)(ms|s)$/.exec(String(fatias.fixed_interval))!;
+      const passo = Number(num) * (unidade === 'ms' ? 1 : 1000);
       const cont = new Map<number, number>();
       for (const { d } of dentro) { const k = Math.floor(Date.parse(d.ts) / passo) * passo; cont.set(k, (cont.get(k) ?? 0) + 1); }
       aggregations = { fatias: { buckets: [...cont].map(([key, doc_count]) => ({ key, doc_count })) } };
     }
     const tamanho = typeof body.size === 'number' ? body.size : 10;
-    const pagina = dentro.slice(0, tamanho);
+    const from = typeof body.from === 'number' ? body.from : 0;
+    // como o Elasticsearch: from + size passa do max_result_window (10 000) e a busca é recusada
+    if (from + tamanho > 10_000) return new Response(JSON.stringify({ error: { type: 'illegal_argument_exception', reason: 'Result window is too large' } }), { status: 400 });
+    const pagina = dentro.slice(from, from + tamanho);
     for (const { i } of pagina) baixados.push(String(i));
     const hits = pagina
       .map(({ d, i }) => ({
@@ -509,6 +513,54 @@ test('coleta: páginas planejadas pela contagem por fatia, sem baixar documento 
   assert.equal(new Set(lidos).size, docs.length);
   assert.equal(lidos.length, docs.length);
   assert.ok(baixados.length <= docs.length + 25, `baixou ${baixados.length} para ${docs.length}`);
+});
+
+test('coleta: pico com mais erros que uma página no mesmo segundo e no mesmo milissegundo não trava', async () => {
+  const de = new Date('2026-12-16T14:00:00Z');
+  const ate = new Date('2026-12-16T15:00:00Z');
+  const seg = Date.parse('2026-12-16T14:03:21.000Z');
+  const docs: { ts: string; msg: string; amb: string; host: string; versao: string }[] = [];
+  for (let i = 0; i < 200; i++) docs.push({ ts: new Date(de.getTime() + i * 17_000).toISOString(), msg: erro('Normal'), amb: 'norte', host: 'srv', versao: '1.0' });
+  // 90 erros espalhados pelos milissegundos do mesmo segundo (mais que a página de 25)
+  for (let i = 0; i < 90; i++) docs.push({ ts: new Date(seg + i * 7).toISOString(), msg: erro('Pico'), amb: 'norte', host: 'srv', versao: '1.0' });
+  // 70 erros com o mesmo instante exato (log gravado com precisão de segundo, por exemplo)
+  for (let i = 0; i < 70; i++) docs.push({ ts: new Date(seg + 999).toISOString(), msg: erro('Mesmo'), amb: 'sul', host: 'srv', versao: '1.0' });
+  const { fetch, baixados } = fakeCluster(docs);
+  const cfg = config();
+  const con = connection(cfg, undefined, fetch);
+  const avisos: string[] = [];
+  const lidos: string[] = [];
+  for await (const parte of fetchErrors(con, cfg, cfg.fontes[0]!, de, ate, 0, 25, (m) => avisos.push(m))) lidos.push(...parte.map((o) => o.docId));
+  assert.equal(new Set(lidos).size, docs.length, 'nenhum erro fica de fora');
+  assert.equal(lidos.length, docs.length, 'nenhum erro vem duas vezes');
+  assert.deepEqual(avisos, []);
+  assert.ok(baixados.length <= docs.length * 2, `baixou ${baixados.length} para ${docs.length}`);
+});
+
+test('coleta: milissegundo com mais erros que o Elasticsearch entrega traz o máximo e avisa, sem travar', async () => {
+  const de = new Date('2026-12-16T14:00:00Z');
+  const ate = new Date('2026-12-16T15:00:00Z');
+  const instante = '2026-12-16T14:03:21.000Z';
+  const docs: { ts: string; msg: string; amb: string; host: string; versao: string }[] = [];
+  for (let i = 0; i < 10_050; i++) docs.push({ ts: instante, msg: erro('Rajada'), amb: 'norte', host: 'srv', versao: '1.0' });
+  docs.push({ ts: '2026-12-16T14:30:00.000Z', msg: erro('Depois'), amb: 'norte', host: 'srv', versao: '1.0' });
+  const cfg = config();
+  const con = connection(cfg, undefined, fakeCluster(docs).fetch);
+  const avisos: string[] = [];
+  const lidos = new Set<string>();
+  for await (const parte of fetchErrors(con, cfg, cfg.fontes[0]!, de, ate, 0, 4000, (m) => avisos.push(m))) for (const o of parte) lidos.add(o.docId);
+  assert.equal(lidos.size, 10_001); // os 10 000 que o Elasticsearch entrega e o erro de depois
+  assert.equal(avisos.length, 1);
+  assert.match(avisos[0]!, /10\.050 erros no mesmo milissegundo \(2026-12-16T14:03:21\.000Z\).*50 ficaram de fora/);
+
+  // pela coleta: o aviso aparece uma vez, a janela é gravada e o cursor anda
+  const agora = new Date('2026-12-16T15:10:00Z');
+  const store = new LogStore(':memory:');
+  const cfgColeta = withDefaults({ ...cfg, horasPrimeiraColeta: 2, minutosAtraso: 0 });
+  const r = await collect({ store, cfg: cfgColeta, noise: new Noise([]), con: connection(cfgColeta, undefined, fakeCluster(docs).fetch), agora, esperaMs: 0 });
+  assert.equal(r.documentos, 10_001);
+  assert.equal(r.avisos.filter((a) => a.includes('mesmo milissegundo')).length, 1);
+  assert.equal(store.cursor(cfgColeta.fontes[0]!.id)!.ate, '2026-12-16T15:10:00.000Z');
 });
 
 test('filtro da coleta vai na consulta: ambientes fora, só alguns ambientes e a consulta do Kibana', () => {

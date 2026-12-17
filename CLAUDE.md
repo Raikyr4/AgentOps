@@ -211,6 +211,9 @@ Regras:
   na tela; os padrões seguem o ECS (`@timestamp`, `message`, `log.level`, `service.environment`...). Índice com `{AAAA.MM}` vira um por mês da janela.
 - Kibana: `POST /internal/search/es` com `kbn-xsrf`. Elasticsearch: `/<índice>/_search`. Só leitura. Usuário e senha = Basic; só senha = ApiKey.
 - Coleta incremental por fonte, janelas de 1 h, cada uma numa transação com o cursor; relê 30 min para pegar atrasados (ids já vistos não contam de novo).
+  As páginas (4 mil documentos) saem da contagem por fatia; fatia maior que a página é recontada por segundo e depois por milissegundo (`fetchErrors`).
+  Milissegundo com mais de uma página: páginas por posição (`from`/`size`) até o limite do Elasticsearch (`JANELA_ES`, 10 mil); o resto fica de fora
+  com um aviso na coleta, sem travar o cursor.
   Roda numa worker thread (`src/main/logs-worker.ts`, com a própria conexão ao `logs.db` em WAL): a janela não trava. Se a thread não subir,
   coleta no processo principal, devolvendo a vez entre janelas. Automática no intervalo cadastrado, só com o app aberto.
 - Filtro da coleta (`filtro` na configuração): ambientes fora (ou só alguns) e uma consulta na sintaxe da barra do Kibana (KQL simples ou Lucene,

@@ -7,6 +7,7 @@
   - **Apagar tudo**: todos os logs de uma vez, com a prévia e a palavra APAGAR para confirmar. O arquivo do banco encolhe na hora.
   - A coleta segue de onde parou, sem baixar de novo o que foi apagado, e os detectores esperam juntar histórico depois do trecho apagado.
   - O histórico mostra cada exclusão com o trecho apagado.
+- Logs: a coleta não trava mais quando um único segundo tem mais erros que uma página (4 mil). Antes, a fonte parava com "Mais de 4000 erros em ..." e não andava mais. Agora o segundo é dividido em milissegundos e, se um milissegundo sozinho passar de uma página, a busca pagina por posição até o limite do Elasticsearch (10 mil), avisando se algo ficar de fora.
 - Logs: na tela de fontes, o nome virou "apelido", com o aviso de que ele não filtra nada: quem escolhe os logs é o índice, e filtrar por um campo do log (como `fonte: vendas`) é no filtro da coleta.
 
 ## 0.13.0
