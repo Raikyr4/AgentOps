@@ -8,6 +8,7 @@ import type {
 } from '../../../../shared/api';
 import { SEVERIDADES, SEVERITY_LABEL, type Severity } from '../../../../shared/severity';
 import { BarList, Heatmap, Kpi, Pager, PeriodPicker, SEVERITY_COLOR, SeverityBars, SeverityDot } from './Panel';
+import { ErrorIcon, ErrorIconPicker } from '../icons/IconPicker';
 import { DETECTOR_HINT, DETECTOR_LABEL, FINDING_STATUS_LABEL } from '../../../../shared/logs';
 import { cn, errMsg } from '@/lib/utils';
 import { ViewHeader, HeaderTab } from '../ViewHeader';
@@ -498,7 +499,7 @@ export function SignatureTable({ itens, achados, onOpen, vazio }: { itens: Signa
             <span aria-hidden className="absolute inset-y-0 left-0 bg-gradient-to-r from-accent/[0.04] to-accent/[0.14]" style={{ width: `${(s.n / max) * 100}%` }} />
             <span className="relative min-w-0 flex-1">
               <span className="flex items-center gap-1.5">
-                <SeverityDot severidade={s.severidade} />
+                <ErrorIcon assinatura={s.id} tipo={s.tipo} severidade={s.severidade ?? 'media'} className="size-3.5" />
                 <strong className="truncate text-sm font-medium">{shortType(s.tipo)}</strong>
                 {dets.map((d) => <DetectorBadge key={d} detector={d} compact />)}
               </span>
@@ -573,8 +574,13 @@ export function SignatureView({ id, horas, onHoras, config, projects, onOpenChat
   return (
     <div className="flex h-full flex-col">
       <ViewHeader>
-        <HeaderTab icon={<Activity className="size-3.5 text-text-muted" />} title={shortType(a.tipoRaiz)} sub={a.frames[0] ? whereLabel(a.frames, '') : 'sem stack'} />
+        <HeaderTab icon={<ErrorIcon assinatura={a.id} tipo={a.tipo} severidade={a.severidade ?? 'media'} className="size-3.5" />} title={shortType(a.tipoRaiz)} sub={a.frames[0] ? whereLabel(a.frames, '') : 'sem stack'} />
         <div className="ml-auto flex items-center gap-1.5">
+          <ErrorIconPicker assinatura={a.id} tipo={a.tipo} severidade={a.severidade ?? 'media'} align="end">
+            <button title="Escolher o ícone deste erro (ou de todo o tipo)" className="flex h-7 items-center gap-1.5 rounded-full border border-border-strong px-2.5 text-xs text-text hover:bg-surface-hover">
+              <ErrorIcon assinatura={a.id} tipo={a.tipo} severidade={a.severidade ?? 'media'} className="size-3.5" />Ícone
+            </button>
+          </ErrorIconPicker>
           <WindowPicker horas={horas} onChange={onHoras} />
           {det.achados.length > 0 && (
             <MenuRoot>

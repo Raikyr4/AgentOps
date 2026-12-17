@@ -432,6 +432,7 @@ export class LogStore {
       id: String(r.id), fonte: String(r.fonte), tipo: String(r.tipo), tipoRaiz: String(r.tipo_raiz), base: r.base as 'stack' | 'mensagem',
       chave: String(r.chave), frames: JSON.parse(String(r.frames)) as Frame[], mensagemNormalizada: String(r.mensagem_norm),
       primeiraVez: String(r.primeira_vez), ultimaVez: String(r.ultima_vez), total: Number(r.total),
+      severidade: severityOf(Number(r.severidade ?? 1)),
     };
   }
 

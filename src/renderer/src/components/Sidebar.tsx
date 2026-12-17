@@ -13,6 +13,7 @@ import { FolderGroups, type FolderActions } from './FolderGroups';
 import { samePath } from '@/lib/folders';
 import { RunIcon, when } from './ScheduleForm';
 import { ago, DETECTOR_AVATAR, DetectorIcon, shortType, whereLabel } from './logs/common';
+import { ErrorIcon } from './icons/IconPicker';
 
 export type Tab = 'projetos' | 'agentes' | 'skills' | 'workflows' | 'agenda' | 'logs' | 'ambientes' | 'qualidade';
 
@@ -411,9 +412,12 @@ function LogsList(p: Props & { match: (...xs: (string | undefined)[]) => boolean
           avatar={(() => {
             const k = intensidade(s.n);
             return (
-              <span className="flex size-[46px] items-center justify-center rounded-full text-xs font-semibold tabular-nums"
-                style={{ background: `color-mix(in srgb, var(--accent) ${Math.round(10 + k * 45)}%, var(--surface))`, color: k > 0.55 ? 'var(--text)' : 'var(--accent-text)' }}>
-                {s.n > 999 ? `${Math.round(s.n / 100) / 10}k` : s.n}
+              <span className="relative flex size-[46px] items-center justify-center rounded-full"
+                style={{ background: `color-mix(in srgb, var(--accent) ${Math.round(8 + k * 30)}%, var(--surface))` }}>
+                <ErrorIcon assinatura={s.id} tipo={s.tipo} severidade={s.severidade ?? 'media'} className="size-5" />
+                <span className="absolute -bottom-0.5 -right-1 rounded-full border border-sidebar bg-surface px-1 text-[10px] font-semibold leading-4 tabular-nums text-text">
+                  {s.n > 999 ? `${Math.round(s.n / 100) / 10}k` : s.n}
+                </span>
               </span>
             );
           })()}

@@ -311,6 +311,8 @@ export interface StoredSignature extends Signature {
   primeiraVez: string;
   ultimaVez: string;
   total: number;
+  /** Severidade derivada (a maior já vista para a assinatura). */
+  severidade?: Severity;
 }
 
 export interface Sample {
