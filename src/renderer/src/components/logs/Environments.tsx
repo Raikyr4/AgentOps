@@ -33,8 +33,8 @@ function InventoryButton({ inventario, onAtualizar }: { inventario?: InventorySt
   const rodando = !!inventario?.atualizando;
   return (
     <button onClick={onAtualizar} disabled={rodando} title={inventario?.em ? `Lido às ${hora(inventario.em)}` : 'Ler ambientes e servidores do Kibana'}
-      className="flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs text-text-muted hover:bg-surface-hover hover:text-text disabled:opacity-70">
-      {rodando ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
+      className="flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border-strong bg-surface px-2.5 text-[13px] text-text-secondary hover:bg-surface-hover hover:text-text disabled:opacity-70">
+      {rodando ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
       {rodando ? 'Lendo do Kibana...' : inventario?.em ? `Atualizado às ${hora(inventario.em)}` : 'Ler do Kibana'}
     </button>
   );
@@ -78,11 +78,11 @@ export function EnvironmentsHome({ envs, horas, onHoras, onOpen, carregando, inv
     <div className="flex h-full flex-col">
       <ViewHeader>
         <HeaderTab icon={<Server className="size-3.5 text-text-muted" />} title="Ambientes" sub="clientes, versões e servidores" />
-        <div className="ml-auto flex items-center gap-1.5">
-          <div className="no-drag flex h-7 items-center rounded-full border border-border-strong p-0.5">
+        <div className="no-drag ml-auto flex shrink-0 items-center gap-1.5">
+          <div className="flex h-8 items-center gap-0.5 rounded-lg border border-border-strong bg-surface p-0.5">
             {([['clientes', 'Clientes'], ['ambientes', 'Ambientes']] as const).map(([id, rotulo]) => (
               <button key={id} onClick={() => { trocarModo(id); if (id === 'ambientes') onAmbiente(undefined); }} aria-pressed={modo === id}
-                className={cn('h-full rounded-full px-2.5 text-xs transition-colors', modo === id ? 'bg-surface-hover text-text' : 'text-text-muted hover:text-text')}>
+                className={cn('h-full whitespace-nowrap rounded-md px-2.5 text-[13px] font-medium transition-colors', modo === id ? 'bg-light text-light-fg' : 'text-text-secondary hover:bg-surface-hover hover:text-text')}>
                 {rotulo}
               </button>
             ))}
@@ -214,12 +214,12 @@ export function EnvironmentDetail({ env, horas, onHoras, onOpenSignature, onBack
     <div className="flex h-full flex-col">
       <ViewHeader>
         {onBack && (
-          <button onClick={onBack} title="Voltar para os clientes" className="no-drag flex h-7 items-center gap-1 rounded-full px-2 text-xs text-text-muted hover:bg-surface-hover hover:text-text">
+          <button onClick={onBack} title="Voltar para os clientes" className="no-drag flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-[13px] text-text-secondary hover:bg-surface-hover hover:text-text">
             <ArrowLeft className="size-3.5" />Clientes
           </button>
         )}
         <HeaderTab icon={env.homologacao ? <FlaskConical className="size-3.5 text-text-muted" /> : <Server className="size-3.5 text-text-muted" />} title={env.ambiente} sub={env.versao ? `versão ${env.versao}` : undefined} />
-        <div className="ml-auto flex items-center gap-1.5"><WindowPicker horas={horas} onChange={onHoras} /></div>
+        <div className="no-drag ml-auto flex shrink-0 items-center gap-1.5"><WindowPicker horas={horas} onChange={onHoras} /></div>
       </ViewHeader>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex max-w-[920px] flex-col gap-6 px-6 pb-16 pt-4">

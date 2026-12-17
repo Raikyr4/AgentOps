@@ -86,10 +86,10 @@ export const JANELAS: { horas: number; rotulo: string }[] = [
 
 export function WindowPicker({ horas, onChange }: { horas: number; onChange: (h: number) => void }) {
   return (
-    <div className="no-drag flex h-7 items-center rounded-full border border-border-strong p-0.5">
+    <div className="no-drag flex h-8 shrink-0 items-center gap-0.5 rounded-lg border border-border-strong bg-surface p-0.5">
       {JANELAS.map((j) => (
-        <button key={j.horas} onClick={() => onChange(j.horas)}
-          className={cn('h-full rounded-full px-2.5 text-xs transition-colors', horas === j.horas ? 'bg-surface-hover text-text' : 'text-text-muted hover:text-text')}>
+        <button key={j.horas} onClick={() => onChange(j.horas)} aria-pressed={horas === j.horas}
+          className={cn('h-full whitespace-nowrap rounded-md px-2.5 text-[13px] font-medium transition-colors', horas === j.horas ? 'bg-light text-light-fg' : 'text-text-secondary hover:bg-surface-hover hover:text-text')}>
           {j.rotulo}
         </button>
       ))}

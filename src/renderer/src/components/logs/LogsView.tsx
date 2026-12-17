@@ -66,22 +66,29 @@ export function LogsHome({ data, periodo, onPeriodo, filtro, onFiltro, onOpen, o
     <div className="flex h-full flex-col">
       <ViewHeader>
         <HeaderTab icon={<Activity className="size-3.5 text-text-muted" />} title="Logs" sub={estado?.historico ? `coletado até ${new Date(estado.historico.fim).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}` : undefined} />
-        <div className="ml-auto flex items-center gap-1.5">
-          <PeriodPicker periodo={periodo} onChange={onPeriodo} maxDias={data?.retencaoDias ?? 45} dias={data ? [data.periodo.diaIni, data.periodo.diaFim] : undefined} />
+        <div className="no-drag ml-auto flex items-center gap-2">
           {ocupado ? (
-            <button onClick={() => void window.agentops.stopCollectLogs()} title="Parar a coleta" className="flex h-7 items-center gap-1.5 rounded-full border border-border-strong px-3 text-xs text-text hover:bg-surface-hover">
-              <Loader2 className="size-3.5 animate-spin" /> Coletando <Square className="size-2.5 fill-current" />
+            <button onClick={() => void window.agentops.stopCollectLogs()} title="Parar a coleta" className="flex h-8 items-center gap-2 rounded-lg border border-border-strong bg-surface px-3.5 text-[13px] font-medium text-text hover:bg-surface-hover">
+              <Loader2 className="size-4 animate-spin" /> Coletando <Square className="size-3 fill-current" />
             </button>
           ) : (
-            <button onClick={() => void coletar()} title="Busca os erros novos no Kibana agora" className="flex h-7 items-center gap-1.5 rounded-full bg-light px-3 text-xs font-semibold text-light-fg hover:bg-white">
-              <RefreshCw className="size-3.5" /> Coletar
+            <button onClick={() => void coletar()} title="Busca os erros novos no Kibana agora" className="flex h-8 items-center gap-2 rounded-lg bg-light px-3.5 text-[13px] font-semibold text-light-fg hover:bg-white">
+              <RefreshCw className="size-4" /> Coletar
             </button>
           )}
-          <button onClick={onConfig} title="Configurar Kibana e retenção" className="flex size-7 items-center justify-center rounded-full text-text-muted hover:bg-surface-hover hover:text-text"><Settings2 className="size-4" /></button>
+          <button onClick={onConfig} title="Configurar Kibana e retenção" aria-label="Configurar Kibana e retenção"
+            className="flex h-8 items-center gap-1.5 rounded-lg border border-border-strong bg-surface px-2.5 text-[13px] text-text-secondary hover:bg-surface-hover hover:text-text">
+            <Settings2 className="size-4" /> Ajustes
+          </button>
         </div>
       </ViewHeader>
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex max-w-[1040px] flex-col gap-5 px-6 pb-16 pt-4">
+        <div className="mx-auto flex max-w-[1040px] flex-col gap-5 px-6 pb-16">
+          {/* Período: faixa fixa no topo, visível mesmo rolando a lista */}
+          <div className="sticky top-0 z-20 -mx-6 -mb-2 flex flex-wrap items-center gap-x-3 gap-y-2 bg-canvas px-6 pb-3 pt-4">
+            <PeriodPicker periodo={periodo} onChange={onPeriodo} maxDias={data?.retencaoDias ?? 45} dias={data ? [data.periodo.diaIni, data.periodo.diaFim] : undefined} />
+            {data && <span className="ml-auto text-xs text-text-muted">horário de Brasília</span>}
+          </div>
           {falha && <Alert>{falha}</Alert>}
           {erro && (
             <Alert>
@@ -102,7 +109,7 @@ export function LogsHome({ data, periodo, onPeriodo, filtro, onFiltro, onOpen, o
               <div className="flex flex-col gap-1.5">
                 <FilterBar filtro={filtro} onFiltro={onFiltro} opcoes={data.opcoes} />
                 <p className="px-1 text-xs text-text-dim">
-                  {data.periodo.rotulo} · horário de Brasília · comparado com {data.periodo.anteriorRotulo}{data.periodo.emCurso ? ' até a mesma hora' : ''}
+                  {data.periodo.rotulo} · comparado com {data.periodo.anteriorRotulo}{data.periodo.emCurso ? ' até a mesma hora' : ''}
                 </p>
               </div>
 
@@ -585,7 +592,7 @@ export function SignatureView({ id, horas, onHoras, config, projects, onOpenChat
           {det.achados.length > 0 && (
             <MenuRoot>
               <MenuTrigger asChild>
-                <button className="flex h-7 items-center gap-1 rounded-full border border-border-strong px-2.5 text-xs text-text hover:bg-surface-hover">
+                <button className="flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border border-border-strong bg-surface px-2.5 text-[13px] text-text hover:bg-surface-hover">
                   <span className={status ? STATUS_TOM[status] : ''}>{status ? FINDING_STATUS_LABEL[status] : 'Status'}</span><ChevronDown className="size-3.5 text-text-muted" />
                 </button>
               </MenuTrigger>
@@ -594,9 +601,9 @@ export function SignatureView({ id, horas, onHoras, config, projects, onOpenChat
               </MenuContent>
             </MenuRoot>
           )}
-          <button onClick={() => void silenciar()} title="Silenciar: vira regra de ruído" className="flex size-7 items-center justify-center rounded-full text-text-muted hover:bg-surface-hover hover:text-text"><BellOff className="size-3.5" /></button>
-          <button onClick={() => void copiar()} title="Copiar o erro" className="flex size-7 items-center justify-center rounded-full text-text-muted hover:bg-surface-hover hover:text-text">{copiado ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}</button>
-          <button onClick={() => setEnviar(true)} className="flex h-7 items-center gap-1.5 rounded-full bg-light px-3 text-xs font-semibold text-light-fg hover:bg-white"><Send className="size-3.5" />Mandar para agente</button>
+          <button onClick={() => void silenciar()} title="Silenciar: vira regra de ruído" aria-label="Silenciar" className="flex size-8 items-center justify-center rounded-lg text-text-secondary hover:bg-surface-hover hover:text-text"><BellOff className="size-4" /></button>
+          <button onClick={() => void copiar()} title="Copiar o erro" aria-label="Copiar o erro" className="flex size-8 items-center justify-center rounded-lg text-text-secondary hover:bg-surface-hover hover:text-text">{copiado ? <Check className="size-4" /> : <Copy className="size-4" />}</button>
+          <button onClick={() => setEnviar(true)} className="flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg bg-light px-3 text-[13px] font-semibold text-light-fg hover:bg-white"><Send className="size-4" />Mandar para agente</button>
         </div>
       </ViewHeader>
       <div className="min-h-0 flex-1 overflow-y-auto">

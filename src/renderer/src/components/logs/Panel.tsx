@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { ArrowDownRight, ArrowUpRight, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Minus } from 'lucide-react';
 import type { LogsPanel } from '../../../../shared/api';
-import { localOfUtcHour, PRESET_LABEL, shortDay, type LogPeriod, type PeriodPreset } from '../../../../shared/period';
+import { localOfUtcHour, periodDays, periodRangeLabel, PRESET_LABEL, shiftPeriod, shortDay, type LogPeriod, type PeriodPreset } from '../../../../shared/period';
 import { SEVERIDADES, SEVERITY_LABEL, type Severity } from '../../../../shared/severity';
 import { cn } from '@/lib/utils';
 import { MenuContent, MenuRoot, MenuTrigger } from '../ui/menu';
@@ -30,10 +30,12 @@ export function SeverityDot({ severidade, className }: { severidade?: Severity; 
 
 const PRESETS: PeriodPreset[] = ['hoje', 'semana', '7d', '30d', 'mes'];
 
-/** Atalhos (hoje, semana, 7 dias, 30 dias, mês) e intervalo de datas. O rótulo mostra as datas exatas. */
-export function PeriodPicker({ periodo, rotulo, onChange, maxDias, dias }: {
+/**
+ * Atalhos (hoje, semana, 7 dias, 30 dias, mês), setas para o período anterior e o seguinte e as datas
+ * exatas, que abrem o intervalo personalizado. Fica numa faixa fixa no topo do painel.
+ */
+export function PeriodPicker({ periodo, onChange, maxDias, dias }: {
   periodo: LogPeriod;
-  rotulo?: string;
   onChange: (p: LogPeriod) => void;
   maxDias: number;
   /** Dias do período em uso: o intervalo abre com eles preenchidos. */
@@ -45,44 +47,58 @@ export function PeriodPicker({ periodo, rotulo, onChange, maxDias, dias }: {
   const [ate, setAte] = useState(periodo.tipo === 'intervalo' ? periodo.ate : hoje);
   const [aberto, setAberto] = useState(false);
   const valido = !!de && !!ate && de <= ate && ate <= hoje;
+  const anterior = shiftPeriod(periodo, -1);
+  const seguinte = shiftPeriod(periodo, 1);
+  const podeAnterior = !!anterior && periodDays(anterior)[1] >= minimo;
+  const seta = 'flex h-full w-9 items-center justify-center text-text-secondary transition-colors hover:bg-surface-hover hover:text-text disabled:pointer-events-none disabled:opacity-30';
   return (
-    <div className="no-drag flex items-center gap-1.5">
-      <div className="flex h-7 items-center rounded-full border border-border-strong p-0.5" role="group" aria-label="Período">
+    <div className="no-drag flex flex-wrap items-center gap-2">
+      <div className="flex h-9 items-center gap-0.5 rounded-lg border border-border-strong bg-surface p-[3px]" role="group" aria-label="Período">
         {PRESETS.map((p) => (
           <button key={p} onClick={() => onChange({ tipo: p })} aria-pressed={periodo.tipo === p}
-            className={cn('h-full rounded-full px-2.5 text-xs transition-colors', periodo.tipo === p ? 'bg-surface-hover text-text' : 'text-text-muted hover:text-text')}>
+            className={cn('h-full rounded-md px-3 text-[13px] font-medium transition-colors',
+              periodo.tipo === p ? 'bg-light text-light-fg shadow-sm' : 'text-text-secondary hover:bg-surface-hover hover:text-text')}>
             {PRESET_LABEL[p]}
           </button>
         ))}
       </div>
-      <MenuRoot open={aberto} onOpenChange={(o) => { if (o && dias) { setDe(dias[0] < minimo ? minimo : dias[0]); setAte(dias[1]); } setAberto(o); }}>
-        <MenuTrigger asChild>
-          <button title="Intervalo personalizado" aria-pressed={periodo.tipo === 'intervalo'}
-            className={cn('flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors',
-              periodo.tipo === 'intervalo' ? 'border-text-muted/60 bg-surface-hover text-text' : 'border-border-strong text-text-muted hover:text-text')}>
-            <CalendarDays className="size-3.5" />
-            {periodo.tipo === 'intervalo' ? (periodo.de === periodo.ate ? shortDay(periodo.de) : `${shortDay(periodo.de)} a ${shortDay(periodo.ate)}`) : 'Intervalo'}
-            <ChevronDown className="size-3" />
-          </button>
-        </MenuTrigger>
-        <MenuContent align="end" className="w-[280px] p-3">
-          <div className="flex flex-col gap-2" onKeyDown={(e) => e.stopPropagation()}>
-            <p className="text-xs text-text-muted">Dias inteiros no horário de Brasília. Os dados ficam {maxDias} dias.</p>
-            <label className="flex items-center justify-between gap-2 text-xs text-text-secondary">De
-              <input type="date" value={de} min={minimo} max={hoje} onChange={(e) => setDe(e.target.value)}
-                className="h-8 rounded-md border border-border-strong bg-black/10 px-2 text-sm text-text [color-scheme:dark]" />
-            </label>
-            <label className="flex items-center justify-between gap-2 text-xs text-text-secondary">Até
-              <input type="date" value={ate} min={minimo} max={hoje} onChange={(e) => setAte(e.target.value)}
-                className="h-8 rounded-md border border-border-strong bg-black/10 px-2 text-sm text-text [color-scheme:dark]" />
-            </label>
-            {!valido && <p className="text-xs text-warning">A data inicial precisa ser antes da final, e a final não pode passar de hoje.</p>}
-            <button disabled={!valido} onClick={() => { onChange({ tipo: 'intervalo', de, ate }); setAberto(false); }}
-              className="mt-1 h-8 rounded-full bg-light text-xs font-semibold text-light-fg hover:bg-white disabled:opacity-35">Aplicar</button>
-          </div>
-        </MenuContent>
-      </MenuRoot>
-      {rotulo && <span className="hidden text-xs text-text-dim xl:inline" title="Período mostrado">{rotulo}</span>}
+      <div className="flex h-9 items-center overflow-hidden rounded-lg border border-border-strong bg-surface">
+        <button className={seta} disabled={!podeAnterior} onClick={() => anterior && onChange(anterior)}
+          title={anterior ? `Período anterior: ${periodRangeLabel(anterior)}` : undefined} aria-label="Período anterior">
+          <ChevronLeft className="size-4" />
+        </button>
+        <MenuRoot open={aberto} onOpenChange={(o) => { if (o && dias) { setDe(dias[0] < minimo ? minimo : dias[0]); setAte(dias[1]); } setAberto(o); }}>
+          <MenuTrigger asChild>
+            <button title="Escolher as datas" aria-pressed={periodo.tipo === 'intervalo'}
+              className={cn('flex h-full items-center gap-2 border-x border-border-strong px-3 text-[13px] font-medium tabular-nums text-text transition-colors hover:bg-surface-hover',
+                periodo.tipo === 'intervalo' && 'bg-surface-hover')}>
+              <CalendarDays className="size-4 text-text-secondary" />
+              {periodRangeLabel(periodo)}
+              <ChevronDown className="size-3.5 text-text-muted" />
+            </button>
+          </MenuTrigger>
+          <MenuContent align="start" className="w-[280px] p-3">
+            <div className="flex flex-col gap-2" onKeyDown={(e) => e.stopPropagation()}>
+              <p className="text-xs text-text-muted">Dias inteiros no horário de Brasília. Os dados ficam {maxDias} dias.</p>
+              <label className="flex items-center justify-between gap-2 text-xs text-text-secondary">De
+                <input type="date" value={de} min={minimo} max={hoje} onChange={(e) => setDe(e.target.value)}
+                  className="h-8 rounded-md border border-border-strong bg-black/10 px-2 text-sm text-text [color-scheme:dark]" />
+              </label>
+              <label className="flex items-center justify-between gap-2 text-xs text-text-secondary">Até
+                <input type="date" value={ate} min={minimo} max={hoje} onChange={(e) => setAte(e.target.value)}
+                  className="h-8 rounded-md border border-border-strong bg-black/10 px-2 text-sm text-text [color-scheme:dark]" />
+              </label>
+              {!valido && <p className="text-xs text-warning">A data inicial precisa ser antes da final, e a final não pode passar de hoje.</p>}
+              <button disabled={!valido} onClick={() => { onChange({ tipo: 'intervalo', de, ate }); setAberto(false); }}
+                className="mt-1 h-8 rounded-full bg-light text-xs font-semibold text-light-fg hover:bg-white disabled:opacity-35">Aplicar</button>
+            </div>
+          </MenuContent>
+        </MenuRoot>
+        <button className={seta} disabled={!seguinte} onClick={() => seguinte && onChange(seguinte)}
+          title={seguinte ? `Período seguinte: ${periodRangeLabel(seguinte)}` : 'Já está em hoje'} aria-label="Período seguinte">
+          <ChevronRight className="size-4" />
+        </button>
+      </div>
     </div>
   );
 }
@@ -241,7 +257,7 @@ export function Heatmap({ grade, celula, onCelula }: { grade: number[][]; celula
 
 /** Barras horizontais clicáveis (severidade, ambiente). `ativo` marca o item filtrado. */
 export function BarList({ itens, ativo, onClick, vazio = 'Nada no período', cor }: {
-  itens: { chave: string; rotulo: string; n: number; sub?: string; icone?: ReactNode }[];
+  itens: { chave: string; rotulo: string; n: number; sub?: string; icone?: ReactNode; titulo?: string }[];
   ativo?: string;
   onClick: (chave: string) => void;
   vazio?: string;
@@ -252,7 +268,7 @@ export function BarList({ itens, ativo, onClick, vazio = 'Nada no período', cor
   return (
     <div className="flex flex-col gap-0.5">
       {itens.map((i) => (
-        <button key={i.chave} onClick={() => onClick(i.chave)} aria-pressed={ativo === i.chave}
+        <button key={i.chave} onClick={() => onClick(i.chave)} aria-pressed={ativo === i.chave} title={i.titulo}
           className={cn('relative flex h-8 items-center gap-2 overflow-hidden rounded-md px-2.5 text-left text-sm hover:bg-surface-hover', ativo === i.chave && 'bg-surface-hover ring-1 ring-border-strong')}>
           <span aria-hidden className="absolute inset-y-1 left-0 rounded-r-[4px] opacity-25" style={{ width: `${Math.max(2, (i.n / max) * 100)}%`, background: cor?.(i.chave) ?? 'var(--accent)' }} />
           {i.icone && <span className="relative flex shrink-0">{i.icone}</span>}

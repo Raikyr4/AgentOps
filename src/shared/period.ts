@@ -222,3 +222,62 @@ export function windowHoursFor(p: LogPeriod, agora = new Date()): 24 | 168 | 720
   const desde = (agora.getTime() - localHourStart(periodDays(p, agora)[0])) / 3600e3;
   return desde <= 24 ? 24 : desde <= 168 ? 168 : 720;
 }
+
+/** Dia da semana (0 = domingo) de uma data AAAA-MM-DD. */
+const diaDaSemana = (dia: string) => new Date(`${dia}T12:00:00Z`).getUTCDay();
+const inicioDaSemana = (dia: string) => addDays(dia, -((diaDaSemana(dia) - INICIO_SEMANA + 7) % 7));
+const ultimoDoMes = (dia: string) => {
+  const d = new Date(`${dia.slice(0, 8)}01T12:00:00Z`);
+  d.setUTCMonth(d.getUTCMonth() + 1, 0);
+  return d.toISOString().slice(0, 10);
+};
+const somarMeses = (dia: string, n: number) => {
+  const d = new Date(`${dia.slice(0, 8)}01T12:00:00Z`);
+  d.setUTCMonth(d.getUTCMonth() + n);
+  return d.toISOString().slice(0, 10);
+};
+
+/**
+ * Período vizinho, para as setas ao lado do seletor: o mês anterior ou seguinte quando o período é um mês,
+ * a semana (segunda a domingo) quando é uma semana, e senão o mesmo número de dias encostado.
+ * O seguinte para em hoje e volta a ser um atalho quando cai nele; null quando já está em hoje.
+ */
+export function shiftPeriod(p: LogPeriod, dir: -1 | 1, agora = new Date()): LogPeriod | null {
+  const hoje = localParts(agora.getTime()).dia;
+  const [a, b] = periodDays(p, agora);
+  const mes = a.slice(8) === '01' && (b === ultimoDoMes(a) || (p.tipo === 'mes' && b === hoje));
+  const semana = !mes && diaDaSemana(a) === INICIO_SEMANA && (diffDays(a, b) === 6 || (p.tipo === 'semana' && b === hoje));
+  let de: string;
+  let ate: string;
+  if (mes) {
+    de = somarMeses(a, dir);
+    ate = ultimoDoMes(de);
+  } else if (semana) {
+    de = addDays(a, 7 * dir);
+    ate = addDays(de, 6);
+  } else {
+    const n = diffDays(a, b) + 1;
+    de = addDays(a, n * dir);
+    ate = addDays(b, n * dir);
+  }
+  if (dir > 0 && b >= hoje) return null;
+  if (de > hoje) return null;
+  if (ate >= hoje) {
+    ate = hoje;
+    if (mes && de === `${hoje.slice(0, 8)}01`) return { tipo: 'mes' };
+    if (semana && de === inicioDaSemana(hoje)) return { tipo: 'semana' };
+    const n = diffDays(de, ate) + 1;
+    if (!mes && !semana) {
+      if (n === 1) return { tipo: 'hoje' };
+      if (n === 7) return { tipo: '7d' };
+      if (n === 30) return { tipo: '30d' };
+    }
+  }
+  return { tipo: 'intervalo', de, ate };
+}
+
+/** Rótulo das datas exatas do período (16/12, 15/12 a 21/12). */
+export function periodRangeLabel(p: LogPeriod, agora = new Date()): string {
+  const [a, b] = periodDays(p, agora);
+  return rotuloDias(a, b);
+}

@@ -4,7 +4,7 @@ import { computeSignature, DEFAULT_LOGS_CONFIG, LogStore, panel, retentionCut, s
 import { rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { addDays, localDayOfUtcHour, localParts, periodDays, resolvePeriod, windowHoursFor } from '../src/shared/period.ts';
+import { addDays, localDayOfUtcHour, localParts, periodDays, periodRangeLabel, resolvePeriod, shiftPeriod, windowHoursFor } from '../src/shared/period.ts';
 import { classifySeverity } from '../src/shared/severity.ts';
 
 // Dados sintéticos: ambientes, tenants e erros inventados.
@@ -201,4 +201,26 @@ test('tela de um erro abre com a janela que cobre o período do painel', () => {
   assert.equal(windowHoursFor({ tipo: '7d' }, agora), 168);
   assert.equal(windowHoursFor({ tipo: '30d' }, agora), 720);
   assert.equal(windowHoursFor({ tipo: 'intervalo', de: '2026-12-01', ate: '2026-12-05' }, agora), 720);
+});
+
+test('setas do período: mês, semana e dias encostados, voltando ao atalho quando chegam em hoje', () => {
+  // agora = quarta 16/12/2026, 12h em São Paulo
+  assert.deepEqual(shiftPeriod({ tipo: 'hoje' }, -1, agora), { tipo: 'intervalo', de: '2026-12-15', ate: '2026-12-15' });
+  assert.deepEqual(shiftPeriod({ tipo: 'intervalo', de: '2026-12-15', ate: '2026-12-15' }, 1, agora), { tipo: 'hoje' });
+  assert.equal(shiftPeriod({ tipo: 'hoje' }, 1, agora), null);
+  // semana em curso (seg 14 a qua 16): a anterior é a semana inteira de 07 a 13
+  assert.deepEqual(shiftPeriod({ tipo: 'semana' }, -1, agora), { tipo: 'intervalo', de: '2026-12-07', ate: '2026-12-13' });
+  assert.deepEqual(shiftPeriod({ tipo: 'intervalo', de: '2026-12-07', ate: '2026-12-13' }, 1, agora), { tipo: 'semana' });
+  assert.deepEqual(shiftPeriod({ tipo: '7d' }, -1, agora), { tipo: 'intervalo', de: '2026-12-03', ate: '2026-12-09' });
+  assert.deepEqual(shiftPeriod({ tipo: 'intervalo', de: '2026-12-03', ate: '2026-12-09' }, 1, agora), { tipo: '7d' });
+  assert.deepEqual(shiftPeriod({ tipo: '30d' }, -1, agora), { tipo: 'intervalo', de: '2026-10-18', ate: '2026-11-16' });
+  // mês em curso: o anterior é novembro inteiro, e o seguinte a novembro volta ao mês atual
+  assert.deepEqual(shiftPeriod({ tipo: 'mes' }, -1, agora), { tipo: 'intervalo', de: '2026-11-01', ate: '2026-11-30' });
+  assert.deepEqual(shiftPeriod({ tipo: 'intervalo', de: '2026-11-01', ate: '2026-11-30' }, 1, agora), { tipo: 'mes' });
+  assert.deepEqual(shiftPeriod({ tipo: 'intervalo', de: '2026-02-01', ate: '2026-02-28' }, -1, agora), { tipo: 'intervalo', de: '2026-01-01', ate: '2026-01-31' });
+  // intervalo qualquer: anda o mesmo número de dias e para em hoje
+  assert.deepEqual(shiftPeriod({ tipo: 'intervalo', de: '2026-12-10', ate: '2026-12-12' }, 1, agora), { tipo: 'intervalo', de: '2026-12-13', ate: '2026-12-15' });
+  assert.deepEqual(shiftPeriod({ tipo: 'intervalo', de: '2026-12-12', ate: '2026-12-14' }, 1, agora), { tipo: 'intervalo', de: '2026-12-15', ate: '2026-12-16' });
+  assert.equal(periodRangeLabel({ tipo: 'semana' }, agora), '14/12 a 16/12');
+  assert.equal(periodRangeLabel({ tipo: 'hoje' }, agora), '16/12');
 });
