@@ -2,6 +2,27 @@
 
 ## Não publicado
 
+- Editor de workflows: "+ Condição" sempre clicável. Quando ainda não dá para criar a condição, o botão explica o motivo: primeiro passo, campo sem nome, só campos de texto ou nenhum passo anterior com respostas. Neste último caso há um atalho que pede ao passo anterior uma resposta sim/não. Um passo que vira o primeiro perde a condição.
+- Logs: o painel abre na semana atual (segunda a domingo, horário de Brasília), com atalhos para hoje, 7 dias, 30 dias e mês atual, e um intervalo personalizado.
+- Logs: painel novo:
+  - indicadores com a variação contra o período anterior;
+  - volume por severidade, por hora ou por dia;
+  - distribuição por severidade e por ambiente;
+  - mapa de calor dia da semana x hora;
+  - lista paginada por frequência ou por impacto.
+- Logs: clicar num gráfico filtra a lista.
+- Logs: severidade derivada do nível do log, do tipo da exceção e da mensagem (crítica, alta, média, baixa), com filtro próprio.
+- Logs: ícone por erro ou por tipo de erro, escolhido num conjunto curado. Sem escolha, usa o ícone da severidade.
+- Logs: retenção configurável de 7 a 365 dias (padrão 45, o prazo de antes):
+  - limpeza automática opcional e "Limpar agora";
+  - confirmação com o que vai sumir antes de reduzir o prazo;
+  - histórico das limpezas.
+
+  A limpeza roda em lotes e não trava o banco.
+- Logs: o `logs.db` ganha migrações versionadas (com volta), um resumo por dia que deixa os períodos longos até 10 vezes mais rápidos e índices de cobertura. Na primeira abertura depois de atualizar, o resumo é montado aos poucos, sem travar o app.
+- Ambientes: ícone ou imagem opcional por cliente (PNG, JPEG ou WebP de até 2 MB, reduzida a 96 px). Sem escolha, mostra as iniciais.
+- Pesquisa de bibliotecas para a análise dos logs em `docs/pesquisa-bibliotecas-logs.md`.
+
 - Contas: o "+ Conta" abre o formulário com um nome livre já preenchido (dá para trocar) e a opção de usar uma pasta de login que já existe. O botão "avançado" saiu.
 - Contas: "Renomear" no menu de cada conta. Só o nome muda: a pasta de login continua a mesma, e a conta padrão e os chats que usavam a conta passam para o nome novo.
 - Licença MIT no arquivo `LICENSE`.

@@ -176,8 +176,9 @@ Regras:
 - Agenda: tabelas `agendamentos` e `agendamento_execucoes` no banco do app (últimas 50 execuções por agendamento).
 - Segredos (token do GitHub, senha do Kibana, token do SonarQube): cifrados com o `safeStorage` do Electron em `segredo:<nome>` nos ajustes.
   Nunca voltam para a interface, nunca vão para log nem para o ambiente dos agentes.
-- Logs: configuração em `logs` nos ajustes; dados em `logs.db` (pasta do app), separado do banco principal, com 45 dias de retenção.
+- Logs: configuração em `logs` nos ajustes; dados em `logs.db` (pasta do app), separado do banco principal, com retenção configurável (padrão 45 dias).
   Guarda só contagem por hora e até N amostras por erro e dia, já mascaradas (CPF, CNPJ, PIS, e-mail, usuário, senhas e tokens).
+- Ícones escolhidos (por erro, por tipo de erro e por cliente, imagem já reduzida a 96 px): `icones` nos ajustes (`src/main/icons.ts`).
 - SonarQube: configuração em `sonar` nos ajustes (URL, organização, projetos ligados a pastas, intervalo); cópia da última análise em `sonar.db` (pasta do app).
 
 ## Regras de execução
@@ -218,6 +219,17 @@ Regras:
   Novidade, pico, regressão e canário esperam 48 h de histórico. Achado novo de `nova`, `regressao` ou `canario` gera notificação.
 - Ruído: regras por tipo, regex da mensagem, regex de frame ou assinatura ("Silenciar" na tela de um erro).
 - Ambientes, versões e servidores saem dos próprios logs de erro: quem não registrou erro na janela não aparece.
+- Esquema do `logs.db` versionado por `PRAGMA user_version`, com migrações de ida e volta em `MIGRACOES` (`store.ts`), cada uma numa transação.
+  A v1 cria `contagens_dia` (rollup por dia de São Paulo, montado aos poucos do dia mais novo para o mais antigo; `meta.rollup_desde` diz até onde
+  já cobre), `assinaturas.severidade`, índices de cobertura e as tabelas `meta` e `limpezas`. Volta para a v0 sem perder as contagens por hora.
+- Severidade derivada por regras (`classifySeverity` em `src/shared/severity.ts`): nível do log, tipo da exceção e mensagem; crítica, alta, média ou baixa.
+  Fica gravada na assinatura e só sobe. Sem ícone escolhido, o erro usa o ícone padrão da severidade.
+- Painel (`panel.ts`): período em dias inteiros no fuso America/Sao_Paulo (`src/shared/period.ts`), semana de segunda a domingo; abre na semana atual.
+  Atalhos hoje, semana, 7 dias, 30 dias e mês atual, ou intervalo. O período anterior tem a mesma duração (semana passada, mês passado até o mesmo dia).
+  Dias inteiros saem do rollup e o resto da tabela por hora. Agregações e lista paginada (`signaturePage`, 25/50/100, por frequência ou impacto) saem prontas
+  do processo principal; nada é filtrado no renderer. Clicar na severidade, num ambiente, numa célula do mapa de calor ou em "erros novos" vira filtro.
+- Retenção (`retencao` na configuração): 7 a 365 dias, limpeza automática opcional a cada 6 h a 7 dias, só com o app aberto. A limpeza apaga em lotes de 5 mil linhas,
+  cedendo a vez entre lotes, e registra em `limpezas` quando rodou e quantas linhas saíram. Reduzir a retenção pede confirmação com o que vai sumir.
 
 ### Agentes que caçam e previnem bugs
 

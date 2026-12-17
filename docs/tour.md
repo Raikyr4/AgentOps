@@ -175,13 +175,15 @@ A agenda só roda com o AgentOps aberto. Cada disparo abre uma conversa nova ("n
 
 ![Painel de logs com filtros, totais, gráfico por hora e radar de achados](images/tour/15-logs-painel.png)
 
-1. **Período e coleta**: 24 h, 7 ou 30 dias. **Coletar agora** busca os erros novos; a coleta automática roda no intervalo configurado, com o app aberto.
-2. **Filtros**: busca por exceção, mensagem, método ou arquivo; menus de ambiente, versão e fonte; agrupar com stack ou só pela mensagem; só os novos. Os filtros rodam no banco local, sem consultar o Kibana de novo.
-3. **Totais**: erros, tipos de erro, ambientes com erro e o que foi filtrado como ruído.
-4. **Por hora**: erros por hora na janela.
-5. **Radar de achados**: o que merece atenção, com uma nota de prioridade.
-6. **Achados e erros**: a lista da barra lateral; clique para abrir um erro.
-7. **Montar o time**: pede a pasta e cria nela, sem commit, os agentes `cacador-de-bugs` e `revisor-preventivo` e o workflow `caca-bugs` (só os que faltarem).
+1. **Período e coleta**: o painel abre na semana atual (de segunda a domingo, no horário de Brasília). Os atalhos são Hoje, Esta semana, 7 dias, 30 dias e Mês atual; **Intervalo** escolhe as datas. **Coletar** busca os erros novos; a coleta automática roda no intervalo configurado, com o app aberto.
+2. **Filtros**: busca por exceção, mensagem, método ou arquivo; menus de ambiente, severidade, versão e fonte; agrupar com stack ou só pela mensagem; só os novos. Os filtros rodam no banco local, sem consultar o Kibana de novo.
+3. **Indicadores**: ocorrências, tipos de erro, erros novos, ambientes afetados (e clientes) e média por hora. Cada um mostra a variação contra o período anterior de mesma duração. Não há taxa de erro porque só os erros são coletados.
+4. **Volume por severidade**: barras por hora (até 7 dias) ou por dia, empilhadas em crítica, alta, média e baixa. Clicar numa barra abre aquele dia; clicar na legenda filtra a severidade.
+5. **Por severidade e por ambiente**: clique numa linha para filtrar.
+6. **Quando acontece**: mapa de calor com o dia da semana e a hora. Clicar numa célula mostra só os erros daquela hora.
+7. **Radar de achados**: o que merece atenção, com uma nota de prioridade.
+8. **Erros do período**: a lista paginada, por frequência ou por impacto (severidade x alcance em ambientes e clientes). O ícone de cada erro é o escolhido para ele ou para o tipo; sem escolha, vale o da severidade.
+9. **Montar o time**: pede a pasta e cria nela, sem commit, os agentes `cacador-de-bugs` e `revisor-preventivo` e o workflow `caca-bugs` (só os que faltarem).
 
 Tipos de achado:
 
@@ -212,6 +214,7 @@ Novo, pico, regressão e canário esperam 48 h de histórico. Erro novo, regress
 4. **Onde acontece**: ambientes, versões, servidores e clientes, com contagem. Logo abaixo ficam amostras com CPF, CNPJ, e-mail, senhas e tokens mascarados.
 5. **Mandar para agente**: abre uma conversa no projeto com o erro e o pedido escolhido, e marca o achado como "Em análise".
 6. **Situação**: Novo, Visto, Em análise, Corrigido ou Ignorado. O ícone ao lado (sino cortado) silencia o erro: vira regra de ruído.
+7. **Ícone**: escolhe o ícone do erro num conjunto curado, só para este erro ou para todo o tipo de exceção. **Padrão** volta ao ícone da severidade.
 
 ### Configurar o Kibana
 
@@ -224,7 +227,18 @@ Novo, pico, regressão e canário esperam 48 h de histórico. Erro novo, regress
 5. **Descobrir pelos logs**: lê um log real e sugere os campos. Os padrões seguem o ECS (`@timestamp`, `message`, `log.level`, `service.environment`...).
 6. **Salvar**.
 
-A coleta é incremental, em janelas de 1 hora, e relê os últimos 30 minutos para pegar logs atrasados. Os dados ficam em `logs.db`, na pasta do app, por 45 dias.
+A coleta é incremental, em janelas de 1 hora, e relê os últimos 30 minutos para pegar logs atrasados. Os dados ficam em `logs.db`, na pasta do app.
+
+### Retenção
+
+Em **Configurar Kibana → Retenção**:
+
+1. **Manter os logs por**: 7, 30, 45 (padrão) ou 90 dias, ou outro valor de 7 a 365.
+2. **Limpeza automática**: liga ou desliga, e escolhe o intervalo (de 6 em 6 horas a uma vez por semana). Desligada, nada é apagado sozinho.
+3. **Limpar agora**: apaga já o que passou do prazo salvo.
+4. **Histórico**: quando cada limpeza rodou, se foi automática ou manual e quantos registros saíram.
+
+Antes de salvar um prazo menor, a tela mostra quantas ocorrências, amostras e tipos de erro vão sumir e desde quando. A exclusão não pode ser desfeita: os dados continuam no Kibana, mas a coleta não volta a buscá-los. A limpeza apaga em lotes pequenos, sem travar a coleta nem a tela.
 
 ### Filtro da coleta
 
