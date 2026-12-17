@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { CircleAlert, CircleCheck, Database, Filter, KeyRound, Loader2, Plus, ScanSearch, Trash2, Wand2, X } from 'lucide-react';
 import type { FieldMap, LogsConfig, LogsTestResult, LogSource, NoiseRule } from '../../../../shared/api';
+import type { RetentionPreview } from '../../../../shared/logs';
 import { DEFAULT_LOGS_CONFIG } from '../../../../shared/logs';
 import { cn, errMsg } from '@/lib/utils';
 import { Field, Input, Textarea } from '../ui/input';
 import { Group, Row, Section, Switch } from '../ui/settings';
 import { MenuContent, MenuItem, MenuRoot, MenuTrigger } from '../ui/menu';
 import { FormShell } from '../FormShell';
+import { RetentionConfirm, RetentionSection, retentionNeedsConfirm } from './Retention';
 
 const CAMPOS: { chave: keyof FieldMap; rotulo: string; dica: string; obrigatorio?: boolean }[] = [
   { chave: 'timestamp', rotulo: 'Data e hora', dica: '@timestamp', obrigatorio: true },
@@ -46,6 +48,8 @@ export function LogsSettings({ onSaved }: { onSaved: () => void }) {
   const [descobrir, setDescobrir] = useState<{ rodando?: boolean; erro?: string; campos?: { caminho: string; exemplo: string }[] }>({});
   const [avancado, setAvancado] = useState(false);
   const [regra, setRegra] = useState<NoiseRule>({ id: '', motivo: '' });
+  // Retenção menor que a salva (ou limpeza automática ligada agora): mostra o que vai sumir antes de salvar.
+  const [confirmarRetencao, setConfirmarRetencao] = useState<{ preview?: RetentionPreview } | null>(null);
 
   useEffect(() => {
     void window.agentops.logsConfig().then((r) => {
@@ -63,16 +67,27 @@ export function LogsSettings({ onSaved }: { onSaved: () => void }) {
 
   const dirty = useMemo(() => !!inicial && (JSON.stringify(limpo(cfg)) !== JSON.stringify(inicial) || senha !== undefined), [cfg, inicial, senha]);
 
-  const save = async () => {
+  const save = async (confirmado = false) => {
     setSaving(true);
     setError(undefined);
     try {
+      if (!confirmado && retentionNeedsConfirm(inicial?.retencao, cfg.retencao)) {
+        const preview = await window.agentops.logsRetentionPreview(cfg.retencao.dias);
+        // Só pergunta se algo guardado de fato some; sem nada antes do corte, salva direto.
+        if (preview.linhas || preview.amostras) {
+          setConfirmarRetencao({ preview });
+          return;
+        }
+      }
+      setConfirmarRetencao(null);
       const r = await window.agentops.saveLogsConfig(limpo(cfg), senha);
       setInicial(r.config);
       setCfg(r.config.fontes.length ? r.config : { ...r.config, fontes: [novaFonte()] });
       setTemSenha(r.temSenha);
       setSenha(undefined);
       setSaved(true);
+      // Confirmado o corte, a limpeza roda já (em lotes), para o que a confirmação mostrou sumir agora.
+      if (confirmado) void window.agentops.logsCleanupNow().catch((e) => setError(errMsg(e)));
       onSaved();
     } catch (e) {
       setError(errMsg(e));
@@ -306,6 +321,12 @@ export function LogsSettings({ onSaved }: { onSaved: () => void }) {
             placeholder={'WEB = web|iis\nAPI = api\nignorar = auth'} className="font-mono text-sm" />
         </Field>
       </Section>
+
+      <RetentionSection valor={cfg.retencao} salvo={inicial?.retencao} onChange={(v) => set('retencao', v)} />
+
+      <RetentionConfirm open={!!confirmarRetencao} onOpenChange={(o) => { if (!o) setConfirmarRetencao(null); }}
+        titulo={`Manter só ${cfg.retencao.dias} dias de logs?`} preview={confirmarRetencao?.preview}
+        acao="Salvar e apagar" ocupado={saving} onConfirm={() => void save(true)} />
 
       <Section title="Ruído" action={<span className="text-xs text-text-dim">{cfg.ruido.length} regra(s)</span>}>
         <p className="-mt-1 px-1 text-xs text-text-muted">Erros conhecidos que não interessam. Eles saem da análise, mas a contagem aparece no painel. Na tela de um erro, “Silenciar” cria a regra sozinho.</p>
