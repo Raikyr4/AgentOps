@@ -18,7 +18,7 @@ import { AddFolderDialog, ChooseFolderDialog } from './components/FolderDialogs'
 import { findItem, FoldersProvider, folderLabel, samePath } from './lib/folders';
 import { EmptyState, PillButton } from './components/EmptyState';
 import { errMsg } from './lib/utils';
-import { PERIODO_PADRAO, type LogPeriod } from '../../shared/period';
+import { PERIODO_PADRAO, windowHoursFor, type LogPeriod } from '../../shared/period';
 import { loadModels } from './lib/models';
 import { setAgentLooks } from './components/ui/face';
 import { Bot, CalendarClock, Plus, Sparkles, Workflow as WorkflowIcon } from 'lucide-react';
@@ -72,6 +72,9 @@ export function App() {
   const [failed, setFailed] = useState<Set<string>>(new Set());
   // Abre em Agentes: criar agentes e workflows é o foco; as conversas ficam na aba Projetos.
   const [sel, setSel] = useState<Selection>({ tab: 'agentes' });
+  // Janela da tela de um erro: a que cobre o período do painel, até alguém trocar ali (a de Ambientes é outra).
+  const [erroHoras, setErroHoras] = useState<number>();
+  useEffect(() => setErroHoras(undefined), [sel.logKey, logPeriodo]);
   const visibleChatId = sel.agentFile ? undefined : sel.chatId;
   const selChatRef = useRef(visibleChatId);
   selChatRef.current = visibleChatId;
@@ -521,8 +524,8 @@ export function App() {
       <SignatureView
         key={sel.logKey}
         id={sel.logKey.slice(2)}
-        horas={logHoras}
-        onHoras={setLogHoras}
+        horas={erroHoras ?? windowHoursFor(logPeriodo)}
+        onHoras={setErroHoras}
         config={config}
         projects={projects}
         onOpenChat={(chatId, projetoId) => void openChat(chatId, projetoId)}

@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { computeSignature, DEFAULT_LOGS_CONFIG, LogStore, panel, retentionCut, signaturePage, withDefaults, type Occurrence } from '../src/core/logs/index.ts';
-import { addDays, localParts, periodDays, resolvePeriod } from '../src/shared/period.ts';
+import { rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { addDays, localDayOfUtcHour, localParts, periodDays, resolvePeriod, windowHoursFor } from '../src/shared/period.ts';
 import { classifySeverity } from '../src/shared/severity.ts';
 
 // Dados sintéticos: ambientes, tenants e erros inventados.
@@ -129,7 +132,13 @@ test('retenção: prévia e limpeza em lotes apagam só o antigo e ficam registr
   const store = new LogStore(':memory:');
   popular(store, 24 * 20);
   const corte = retentionCut(7, agora);
-  assert.equal(corte, '2026-12-10T03');
+  assert.equal(corte, '2026-12-09T03'); // hoje (16/12) + 7 dias inteiros: guarda desde 09/12 00:00 de São Paulo
+  // nunca corta mais que o prazo fixo antigo (agora - N dias), em qualquer hora do dia
+  for (let h = 0; h < 24; h++) {
+    const t = new Date(Date.UTC(2026, 11, 16, h, 30));
+    assert.ok(retentionCut(45, t) <= new Date(t.getTime() - 45 * 24 * H).toISOString().slice(0, 13), `45 dias às ${h}h UTC`);
+    assert.ok(retentionCut(7, t) <= new Date(t.getTime() - 7 * 24 * H).toISOString().slice(0, 13), `7 dias às ${h}h UTC`);
+  }
   const previa = store.retentionPreview(corte);
   const antigas = store.db.prepare('SELECT SUM(n) AS n FROM contagens WHERE hora < ?').get(corte) as { n: number };
   assert.equal(previa.ocorrencias, antigas.n);
@@ -143,5 +152,53 @@ test('retenção: prévia e limpeza em lotes apagam só o antigo e ficam registr
   assert.equal((store.db.prepare('SELECT SUM(n) AS n FROM contagens_dia').get() as { n: number }).n, novas.n);
   assert.equal(store.cleanupRuns(5).length, 1);
   assert.ok(store.cleanupRuns(1)[0]!.fim);
-  assert.equal(addDays('2026-12-16', -6) <= corte.slice(0, 10), true);
+  assert.equal(addDays('2026-12-16', -7), corte.slice(0, 10));
+});
+
+test('rollup com dois escritores: a coleta gravando entre os passos da montagem não perde nem duplica', () => {
+  const arq = join(tmpdir(), `agentops-rollup-${process.pid}-${Date.now()}.db`);
+  const a = new LogStore(arq); // processo principal: monta o rollup
+  try {
+    popular(a, 24 * 6);
+    // banco recém-migrado: rollup vazio, montado do dia mais novo para trás
+    a.db.exec('DELETE FROM contagens_dia');
+    a.db.prepare('INSERT OR REPLACE INTO meta(chave, valor) VALUES (?, ?)').run('rollup_desde', '9999-99-99');
+    const b = new LogStore(arq); // a conexão da thread de coleta
+    try {
+      const gravar = (ts: string) => { const o = occ(ts, 'Acme.PedidoException: falhou', 'sul', 't9'); b.addOccurrence(o, computeSignature(o, EXT), null); };
+      for (let passo = 0; ; passo++) {
+        gravar(new Date(agora.getTime() - passo * 13 * H).toISOString()); // num dia ainda não montado ou já montado
+        const dia = a.backfillRollupStep();
+        if (!dia) break;
+        gravar(`${dia}T15:00:00.000Z`); // no dia que acabou de ser montado
+      }
+      assert.equal(a.rollupFrom(), '0000-00-00');
+      const porHora = new Map<string, number>();
+      for (const r of a.db.prepare('SELECT hora, SUM(n) AS n FROM contagens GROUP BY hora').all() as { hora: string; n: number }[]) {
+        const dia = localDayOfUtcHour(r.hora);
+        porHora.set(dia, (porHora.get(dia) ?? 0) + Number(r.n));
+      }
+      const porDia = new Map((a.db.prepare('SELECT dia, SUM(n) AS n FROM contagens_dia GROUP BY dia').all() as { dia: string; n: number }[]).map((r) => [r.dia, Number(r.n)]));
+      assert.deepEqual([...porDia].sort(), [...porHora].sort());
+      for (const tipo of ['hoje', 'semana', '7d', '30d', 'mes'] as const) {
+        const t = panel(a, withDefaults({} as never), { configurado: true, coletando: false }, { tipo }, {}, [], agora);
+        const [ini, fim] = [t.periodo.horaIni, t.periodo.horaFim];
+        const soma = (a.db.prepare('SELECT COALESCE(SUM(n), 0) AS n FROM contagens WHERE hora >= ? AND hora < ?').get(ini, fim) as { n: number }).n;
+        assert.equal(t.kpis.ocorrencias, Number(soma), tipo);
+      }
+    } finally {
+      b.close();
+    }
+  } finally {
+    a.close();
+    for (const s of ['', '-wal', '-shm']) rmSync(arq + s, { force: true });
+  }
+});
+
+test('tela de um erro abre com a janela que cobre o período do painel', () => {
+  assert.equal(windowHoursFor({ tipo: 'hoje' }, agora), 24);
+  assert.equal(windowHoursFor({ tipo: 'semana' }, agora), 168);
+  assert.equal(windowHoursFor({ tipo: '7d' }, agora), 168);
+  assert.equal(windowHoursFor({ tipo: '30d' }, agora), 720);
+  assert.equal(windowHoursFor({ tipo: 'intervalo', de: '2026-12-01', ate: '2026-12-05' }, agora), 720);
 });

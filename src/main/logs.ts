@@ -66,6 +66,8 @@ export function logsModule(deps: {
   let radar: RadarStatus | undefined;
   let timer: NodeJS.Timeout | undefined;
   let limpando: Promise<unknown> | undefined;
+  /** A coleta está gravando no logs.db (pela thread): a limpeza espera ela terminar. */
+  let escrevendo = false;
   let rollupTimer: NodeJS.Timeout | undefined;
 
   const cfg = (): LogsConfig => withDefaults(store.getSetting<Partial<LogsConfig>>(KEY));
@@ -215,8 +217,15 @@ export function logsModule(deps: {
     connection(c, senha); // confere o endereço antes de abrir a thread
     const ctrl = new AbortController();
     coletando = ctrl;
+    // A limpeza grava no mesmo banco por outra conexão: a coleta espera ela terminar em vez de disputar a trava.
+    if (limpando) {
+      progresso = 'Esperando a limpeza terminar...';
+      deps.notify();
+      await limpando.catch(() => undefined);
+    }
     progresso = 'Conectando...';
     deps.notify();
+    escrevendo = true;
     const id = logs.startRun(new Date().toISOString());
     const porFonte = new Map<string, string>();
     const inicio = Date.now();
@@ -244,6 +253,7 @@ export function logsModule(deps: {
       try { analisar(c); } catch { /* análise é best-effort */ }
       if (origem === 'manual') throw e;
     } finally {
+      escrevendo = false;
       coletando = undefined;
       progresso = undefined;
       deps.notify();
@@ -258,13 +268,19 @@ export function logsModule(deps: {
     return Math.max(Date.now(), ultima ? Date.parse(ultima.inicio) + c.retencao.aCadaHoras * H : 0);
   }
 
-  /** Limpeza da retenção em lotes (não trava o banco nem a janela). Uma por vez. */
+  /**
+   * Limpeza da retenção em lotes (não trava o banco nem a janela). Uma por vez. Com a coleta gravando,
+   * espera ela terminar; uma coleta que começa durante a limpeza espera a limpeza (ver `coletar`).
+   */
   function limpar(origem: 'auto' | 'manual') {
     if (!limpando) {
-      const corte = retentionCut(cfg().retencao.dias);
-      limpando = logs.cleanup(corte, { origem })
-        .then((r) => { console.log(`[logs] limpeza ${origem}: ${r.removidos} linhas antes de ${corte}`); return r; })
-        .finally(() => { limpando = undefined; deps.notify(); });
+      limpando = (async () => {
+        while (escrevendo) await new Promise((r) => setTimeout(r, 500));
+        const corte = retentionCut(cfg().retencao.dias);
+        const r = await logs.cleanup(corte, { origem });
+        console.log(`[logs] limpeza ${origem}: ${r.removidos} linhas antes de ${corte}`);
+        return r;
+      })().finally(() => { limpando = undefined; deps.notify(); });
       deps.notify();
     }
     return limpando;
@@ -295,7 +311,7 @@ export function logsModule(deps: {
     timer = setInterval(() => {
       const c = cfg();
       const prox = proxima(c);
-      if (prox && prox <= Date.now() && !coletando) void coletar('auto');
+      if (prox && prox <= Date.now() && !coletando && !limpando) void coletar('auto');
       const limpeza = proximaLimpeza(c);
       if (limpeza && limpeza <= Date.now() && !coletando && !limpando) void limpar('auto').catch((e) => console.warn(`[logs] limpeza: ${(e as Error).message}`));
     }, MIN);

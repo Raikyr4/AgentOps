@@ -85,9 +85,13 @@ const horaUtc = (ms: number) => new Date(ms).toISOString().slice(0, 13);
 /** Primeira hora UTC (AAAA-MM-DDTHH) do dia local. */
 export const dayStartHour = (dia: string) => horaUtc(localHourStart(dia));
 
-/** Hora UTC do corte da retenção: ficam o dia de hoje e os `dias - 1` anteriores (dias inteiros, no fuso de São Paulo). */
+/**
+ * Hora UTC do corte da retenção: ficam o dia de hoje e os `dias` dias inteiros anteriores, no fuso de São Paulo.
+ * Assim sempre há pelo menos `dias` x 24 h guardados (o que os detectores comparam), e o corte nunca passa
+ * de `agora - dias` (o prazo fixo de antes): atualizar com o padrão de 45 dias não apaga nada a mais.
+ */
 export function retentionCut(dias: number, agora = new Date()): string {
-  return dayStartHour(addDays(localOfUtcHour(horaUtc(agora.getTime())).dia, -(dias - 1)));
+  return dayStartHour(addDays(localOfUtcHour(horaUtc(agora.getTime())).dia, -dias));
 }
 
 /**
@@ -509,7 +513,9 @@ export class LogStore {
 
   /** Ocorrências por fonte na janela. */
   sourcesSince(desdeHora: string) {
-    return (this.db.prepare(`SELECT a.fonte AS chave, SUM(c.n) AS n FROM contagens c JOIN assinaturas a ON a.id = c.assinatura WHERE c.hora >= ? GROUP BY a.fonte`)
+    // soma por assinatura antes de juntar: o SQLite lê só o índice (hora, assinatura, n) em vez de buscar contagem por contagem
+    return (this.db.prepare(`SELECT a.fonte AS chave, SUM(x.n) AS n
+      FROM (SELECT assinatura, SUM(n) AS n FROM contagens WHERE hora >= ? GROUP BY assinatura) x JOIN assinaturas a ON a.id = x.assinatura GROUP BY a.fonte`)
       .all(desdeHora) as { chave: string; n: number }[]).map((x) => ({ chave: String(x.chave), n: Number(x.n) }));
   }
 
@@ -535,9 +541,12 @@ export class LogStore {
 
   /** Por ambiente: totais, fontes e as combinações de versão, servidor e tenant desde a hora dada. */
   environmentsSince(desdeHora: string) {
-    const totais = this.db.prepare(`SELECT c.ambiente, SUM(c.n) AS n, COUNT(DISTINCT c.assinatura) AS assinaturas,
-        GROUP_CONCAT(DISTINCT a.fonte) AS fontes, MIN(c.hora) AS primeira, MAX(c.hora) AS ultima
-      FROM contagens c JOIN assinaturas a ON a.id = c.assinatura WHERE c.hora >= ? GROUP BY c.ambiente`).all(desdeHora) as
+    // agrega por ambiente e assinatura antes de juntar com as assinaturas (só para a fonte): o índice de cobertura
+    // (ambiente, hora, assinatura, n) responde sozinho, sem buscar contagem por contagem
+    const totais = this.db.prepare(`SELECT x.ambiente, SUM(x.n) AS n, COUNT(DISTINCT x.assinatura) AS assinaturas,
+        GROUP_CONCAT(DISTINCT a.fonte) AS fontes, MIN(x.primeira) AS primeira, MAX(x.ultima) AS ultima
+      FROM (SELECT ambiente, assinatura, SUM(n) AS n, MIN(hora) AS primeira, MAX(hora) AS ultima FROM contagens WHERE hora >= ? GROUP BY ambiente, assinatura) x
+      JOIN assinaturas a ON a.id = x.assinatura GROUP BY x.ambiente`).all(desdeHora) as
       { ambiente: string; n: number; assinaturas: number; fontes: string; primeira: string; ultima: string }[];
     const versoes = this.db.prepare(`SELECT ambiente, versao, SUM(n) AS n, MIN(hora) AS primeira, MAX(hora) AS ultima FROM contagens
       WHERE hora >= ? GROUP BY ambiente, versao`).all(desdeHora) as { ambiente: string; versao: string; n: number; primeira: string; ultima: string }[];

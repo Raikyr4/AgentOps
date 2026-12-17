@@ -153,7 +153,9 @@ export function panel(store: LogStore, cfg: LogsConfig, estado: LogsState, perio
     porSeveridade: atual.porSeveridade,
     porAmbiente: atual.porAmbiente.slice(0, 12),
     heatmap,
-    achados: store.findings(iso(iniMs)),
+    // o radar e a barra lateral mostram os achados de pelo menos 7 dias, como antes: na segunda de manhã,
+    // "Esta semana" não pode esconder o que abriu no fim de semana
+    achados: store.findings(iso(Math.min(iniMs, agora.getTime() - 7 * 24 * H))),
     ruido,
     avisos,
     rollupCompleto: rollupDesde <= p.diaIni,

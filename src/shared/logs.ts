@@ -170,7 +170,7 @@ export interface LogsConfig {
 }
 
 export interface RetentionConfig {
-  /** Dias mantidos (contados do começo do dia, no fuso de São Paulo). */
+  /** Dias inteiros mantidos antes de hoje (no fuso de São Paulo): sempre há pelo menos `dias` x 24 h guardados. */
   dias: number;
   /** Limpeza automática ligada. */
   automatica: boolean;

@@ -213,3 +213,12 @@ function previousDays(p: LogPeriod, diaIni: string, diaFim: string, dias: number
   }
   return [addDays(diaIni, -dias), addDays(diaFim, -dias)];
 }
+
+/**
+ * Janela em horas (24 h, 7 ou 30 dias, contadas de agora para trás) que cobre o começo do período: a tela de um
+ * erro abre com ela, para mostrar o mesmo trecho que o painel de onde veio.
+ */
+export function windowHoursFor(p: LogPeriod, agora = new Date()): 24 | 168 | 720 {
+  const desde = (agora.getTime() - localHourStart(periodDays(p, agora)[0])) / 3600e3;
+  return desde <= 24 ? 24 : desde <= 168 ? 168 : 720;
+}
