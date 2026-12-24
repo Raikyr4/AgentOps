@@ -9,7 +9,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Raikyr4/AgentOps/releases/latest"><img src="https://img.shields.io/github/v/release/Raikyr4/AgentOps?label=vers%C3%A3o" alt="Versão"></a>
   <a href="https://github.com/Raikyr4/AgentOps/actions/workflows/ci.yml"><img src="https://github.com/Raikyr4/AgentOps/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/licen%C3%A7a-MIT-blue.svg" alt="Licença: MIT"></a>
   <img src="https://img.shields.io/badge/Windows-0078D6?logo=windows&logoColor=white" alt="Windows">
@@ -39,7 +38,10 @@ repositório da equipe. Se a pasta está no Git, um clique em **Carregar** (`git
 - 👥 **Várias contas**: quantas contas de Claude Code e Codex quiser, cada uma com sua pasta de login.
   O AgentOps chama o login oficial e nunca lê os tokens.
 - 🛡️ **Aprovação de comandos**: `git push`, abrir PR e outros prefixos que você escolher param e esperam sua aprovação no chat.
-- 💾 **Tudo local**: sem servidor e sem nuvem. O compartilhamento é pelo Git.
+- 🎧 **Time de suporte**: um assistente monta os agentes que analisam chamados e levam a correção até o PR. O que é da sua
+  equipe (sistemas, versão, commit, PR) fica num perfil, na pasta de agentes dela.
+- 🏪 **Hub do time** (opcional): um servidor do próprio time para publicar, avaliar e instalar agentes e skills.
+- 💾 **Tudo local**: sem nuvem. O compartilhamento é pelo Git; o hub, se o time quiser um, roda onde ele escolher.
 
 Fora do escopo, de propósito: gatilhos por evento (webhook, push, e-mail), conectores (e-mail, Slack…) e sincronização em nuvem.
 
@@ -203,6 +205,32 @@ passos:
 O formato completo (tipos de resposta, condições, `recebe`, overrides de modelo) está no [CLAUDE.md](CLAUDE.md).
 Não coloque contas, tokens ou dados pessoais nas pastas de agentes.
 
+## Hub do time (opcional)
+
+O hub é um servidor pequeno, sem dependências, onde o time publica agentes e skills para os colegas instalarem.
+Sem ele, o resto do AgentOps funciona igual. Para subir um, com o código do AgentOps e o Node 22.18 ou mais novo:
+
+```bash
+npm run hub                    # http://127.0.0.1:4317, só nesta máquina
+```
+
+| Variável | Para quê | Padrão |
+| --- | --- | --- |
+| `HUB_HOST` | `0.0.0.0` abre para a rede | `127.0.0.1` |
+| `HUB_PORTA` | Porta | `4317` |
+| `HUB_DADOS` | Pasta do banco (`hub.db`) | `~/.agentops-hub` |
+| `HUB_TOKEN` | Exige este token de quem conecta | sem token |
+
+No app, cada pessoa abre **Agentes → Hub do time → Conectar a um hub** e informa o endereço e o token.
+O token fica cifrado no computador dela.
+
+Antes de abrir o hub para outras máquinas:
+
+- Defina um `HUB_TOKEN` longo e deixe o servidor numa rede interna ou VPN. Para usar pela internet, ponha um proxy com HTTPS na frente.
+- **A identidade não é conferida.** O app declara o login da máquina, e o servidor acredita: quem tem o token pode se passar
+  por outra pessoa. Serve para um time que se conhece, não para um serviço aberto.
+- Agentes e skills rodam na máquina de quem instala. O plano de instalação mostra o que vem no pacote: leia antes de aceitar.
+
 ## Desenvolvimento
 
 Requer Node 22.18 ou mais novo (testes e scripts rodam TypeScript direto).
@@ -212,6 +240,7 @@ npm install
 npm run dev          # app com recarga automática
 npm test             # testes offline, com CLIs falsos
 npm run typecheck
+npm run hub          # hub do time, para testar nesta máquina
 npm run dist         # gera o instalador em dist/
 ```
 
@@ -238,6 +267,8 @@ node scripts/accounts.ts list
 | --- | --- |
 | `src/engine` | Execução do `claude` e do `codex`: streaming, sessão, contas, login, aprovações |
 | `src/core` | Pastas de agentes, workflows, runner, SQLite |
+| `src/hub` | Servidor do hub do time (`npm run hub`) |
+| `resources/support-tools` | Modelos das ferramentas do time de suporte (skills com scripts em Python) |
 | `src/main`, `src/preload` | Processo principal do Electron e ponte com a interface |
 | `src/renderer` | Interface em React + Tailwind |
 | `test` | Testes com `node --test` e CLIs falsos em `test/fixtures` |

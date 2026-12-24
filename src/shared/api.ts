@@ -9,7 +9,7 @@ import type { EngineName, PermissionLevel } from '../engine/types.ts';
 import type { ModelInfo } from '../engine/models.ts';
 import type { UsageInfo } from '../engine/usage.ts';
 
-export type { Agent, AgentInput, Config, Skill, SkillInput, Workflow, WorkflowStep, ConfigChanges } from '../core/config.ts';
+export type { Agent, AgentInput, AgentLimit, Config, Skill, SkillInput, Workflow, WorkflowStep, ConfigChanges } from '../core/config.ts';
 export type { AnswerField, AnswerValue, Condition, FieldType, Operator, Recebe, Rule } from '../core/workflow.ts';
 export type { Chat, ChatTarget, Message, MessageHit, Project, TaskItem, ToolUse } from '../core/db.ts';
 export type { FileChange } from '../core/changes.ts';
@@ -29,6 +29,23 @@ export type { ScheduleRule, Weekday } from './schedule-rule.ts';
 import type { Schedule, ScheduleInput, ScheduleRun } from '../core/schedule.ts';
 export type * from './logs.ts';
 export type * from './sonar.ts';
+export type * from './browser.ts';
+import type { BrowserActivity, BrowserAgentRules, BrowserBounds, BrowserState } from './browser.ts';
+import type { CaseSummary } from '../core/cases.ts';
+export type * from './hub.ts';
+import type {
+  HubComment, HubFile, HubHighlights, HubInstalled, HubInstallItem, HubInstallResult, HubItemDetail,
+  HubItemQuery, HubItemSummary, HubProduct, HubPublishForm, HubPublishPreview, HubPublishResult, HubStatus, HubTipo,
+} from './hub.ts';
+
+import type { SupportProfile, SupportTeamItem } from './support-profile.ts';
+
+/** Python 3 na máquina: versão e o comando que respondeu. */
+export interface PythonStatus {
+  ok: boolean;
+  versao?: string;
+  comando?: string;
+}
 export type { ClientIcon, IconPrefs } from './icons.ts';
 import type { ClientIcon, IconPrefs } from './icons.ts';
 import type {
@@ -191,6 +208,10 @@ export interface AgentOpsApi {
   steerNow(chatId: string, id: string): Promise<boolean>;
   pendingApproval(chatId: string): Promise<PendingApproval | null>;
   answerApproval(chatId: string, id: string, approved: boolean): Promise<boolean>;
+  /** Resposta da pergunta que o agente fez no meio do turno (texto da pergunta -> resposta); null dispensa. */
+  answerQuestion(chatId: string, id: string, respostas: Record<string, string> | null): Promise<boolean>;
+  /** Skills que o Claude Code carregou no último turno (menu "/" da conversa). */
+  nativeSkills(): Promise<string[]>;
   onRunEvent(fn: (ev: RunEvent) => void): () => void;
   /** Pedido para abrir um chat (clique numa notificação do sistema). */
   onOpenChat(fn: (ev: Pick<MessageHit, 'chatId' | 'projetoId' | 'alvo'>) => void): () => void;
@@ -216,6 +237,9 @@ export interface AgentOpsApi {
   permissionCeiling(): Promise<PermissionLevel>;
   approvalCommands(): Promise<string[]>;
   setApprovalCommands(commands: string[]): Promise<string[]>;
+  /** Pastas que os agentes leem sem o cartão Aprovar leitura (nesta máquina). */
+  readFolders(): Promise<string[]>;
+  setReadFolders(pastas: string[]): Promise<string[]>;
   setPermissionCeiling(nivel: PermissionLevel): Promise<PermissionLevel>;
   autoSwitch(): Promise<AutoSwitchConfig>;
   setAutoSwitch(c: Partial<AutoSwitchConfig>): Promise<AutoSwitchConfig>;
@@ -325,6 +349,79 @@ export interface AgentOpsApi {
   onLogsProgress(fn: (estado: { coletando: boolean; progresso?: string }) => void): () => void;
   /** Clique na notificação de achado novo. */
   onOpenLogs(fn: () => void): () => void;
+
+  // Navegador embutido (as abas moram no processo principal; a interface só mostra e manda ações)
+  browserState(): Promise<BrowserState>;
+  /** Área onde a página aparece na janela; null quando o painel do navegador não está na tela. */
+  browserLayout(bounds: BrowserBounds | null): Promise<void>;
+  /** Algo da interface cobre a página (menu, diálogo): tira a página e devolve uma foto dela (data URL), ou null. */
+  browserCover(on: boolean): Promise<string | null>;
+  browserNewTab(url?: string): Promise<number>;
+  browserCloseTab(id: number): Promise<void>;
+  browserSelectTab(id: number): Promise<void>;
+  /** Endereço ou busca digitada na barra (sem aba: abre uma). */
+  browserNavigate(id: number | undefined, texto: string): Promise<void>;
+  browserGo(id: number | undefined, acao: 'voltar' | 'avancar' | 'recarregar' | 'parar'): Promise<void>;
+  browserFocus(): Promise<void>;
+  browserSetFollow(on: boolean): Promise<void>;
+  browserAddFavorite(url: string, titulo: string): Promise<void>;
+  browserRemoveFavorite(url: string): Promise<void>;
+  /** Para o acesso de um agente ao navegador até o turno acabar. */
+  browserRevoke(id: string): Promise<void>;
+  browserOpenExternal(id?: number): Promise<void>;
+  browserDevTools(id?: number): Promise<void>;
+  /** Apaga cookies, armazenamento e cache da sessão do navegador (sai de todos os sites). */
+  browserClearData(): Promise<void>;
+  /** Regras do navegador para os agentes nesta máquina (consultas POST liberadas, downloads, máscara). */
+  browserSetRules(regras: BrowserAgentRules): Promise<BrowserAgentRules>;
+  /** Perfil da equipe de suporte gravado na pasta (skill perfil-da-equipe), se houver. */
+  supportProfile(pasta: string): Promise<SupportProfile | null>;
+  /** O que "Montar o time de suporte" faria na pasta com este perfil, sem gravar nada. */
+  supportTeamPlan(motor: EngineName, pasta: string, perfil: SupportProfile): Promise<SupportTeamItem[]>;
+  /** Grava o time de suporte: cria o que falta, regrava o perfil e substitui os itens pedidos; devolve os arquivos gravados. */
+  createSupportTeam(motor: EngineName, pasta: string, perfil?: SupportProfile, substituir?: string[]): Promise<string[]>;
+  /** Python 3 nesta máquina (as ferramentas da equipe rodam scripts .py). */
+  pythonStatus(): Promise<PythonStatus>;
+  /** Casos da base da pasta de agentes (mais recentes primeiro), com busca opcional. */
+  listCases(pasta: string, consulta?: string): Promise<CaseSummary[]>;
+
+  // Hub de agentes e de skills (servidor à parte; o processo principal faz as chamadas e grava nas pastas).
+  // O que trabalha com um id não leva o tipo: ele sai do id (`tipoOfId`).
+  /** Situação do servidor cadastrado (sem servidor, `configurado: false`). */
+  hubStatus(): Promise<HubStatus>;
+  /** Cadastra o servidor; `token` vai só para o cofre. Vazio mantém o atual se o endereço não mudou. */
+  hubSaveServer(url: string, token?: string): Promise<HubStatus>;
+  /** Esquece o servidor e o token. */
+  hubForgetServer(): Promise<HubStatus>;
+  hubProducts(): Promise<HubProduct[]>;
+  hubCreateProduct(nome: string, descricao?: string): Promise<HubProduct>;
+  hubHighlights(tipo: HubTipo): Promise<HubHighlights>;
+  hubItems(tipo: HubTipo, q?: HubItemQuery): Promise<HubItemSummary[]>;
+  hubItem(id: string): Promise<HubItemDetail>;
+  /** Arquivos de uma versão (a atual sem `versao`), para revisar antes de instalar. */
+  hubFiles(id: string, versao?: number): Promise<{ versao: number; arquivos: HubFile[] }>;
+  hubComments(id: string): Promise<HubComment[]>;
+  hubComment(id: string, texto: string, respostaA?: string): Promise<HubComment>;
+  hubDeleteComment(id: string): Promise<{ ok: true }>;
+  /** Nota de 1 a 5; 0 tira a sua. */
+  hubRate(id: string, nota: number): Promise<HubItemDetail>;
+  hubUnpublish(id: string): Promise<{ ok: true }>;
+  /** O que vai no pacote do agente ou da skill (arquivo absoluto) e se já está na pasta do produto. */
+  hubPublishPreview(tipo: HubTipo, arquivo: string, produto: string): Promise<HubPublishPreview>;
+  hubPublish(tipo: HubTipo, arquivo: string, form: HubPublishForm): Promise<HubPublishResult>;
+  /** O que instalar faria na pasta (novo, igual ou diferente), sem gravar. */
+  hubInstallPlan(id: string, versao: number, pasta: string): Promise<(HubInstallItem & { chave: string })[]>;
+  /** Grava na pasta (sem commit). `substituir`: chaves dos itens diferentes que podem ser trocados. */
+  hubInstall(id: string, versao: number, pasta: string, substituir?: string[]): Promise<HubInstallResult>;
+  /** Agentes e skills instalados do hub nesta máquina (do hub configurado agora). */
+  hubInstalled(): Promise<HubInstalled[]>;
+  onBrowserState(fn: (estado: BrowserState) => void): () => void;
+  /** Um agente fez algo no navegador (a conversa dele pode abrir o painel). */
+  onBrowserActivity(fn: (ev: BrowserActivity) => void): () => void;
+  /** Ctrl+L dentro da página: foco na barra de endereço. */
+  onBrowserFocusAddress(fn: () => void): () => void;
+  /** Ctrl+Shift+B dentro da página: abre ou fecha o navegador ao lado da conversa. */
+  onBrowserToggleDock(fn: () => void): () => void;
 
   // Anexos e links do chat
   /** Abre o seletor de arquivos e copia os escolhidos para a pasta de anexos da conversa. */

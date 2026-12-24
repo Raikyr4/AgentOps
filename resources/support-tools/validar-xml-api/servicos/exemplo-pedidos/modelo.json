@@ -1,0 +1,302 @@
+{
+ "servico": "exemplo-pedidos",
+ "gerado_em": "2026-12-23",
+ "wsdl_url": "https://hml.exemplo.com/v1/ServicoDePedidos?wsdl",
+ "documentacao": {
+  "wsdl_prd": "https://api.exemplo.com/v1/ServicoDePedidos?wsdl",
+  "wsdl_hml": "https://hml.exemplo.com/v1/ServicoDePedidos?wsdl"
+ },
+ "enderecos": [
+  "https://hml.exemplo.com/v1/ServicoDePedidos"
+ ],
+ "operacoes": {
+  "Salvar": {
+   "soapAction": "urn:exemplo:api:v1/ServicoDePedidos/Salvar",
+   "soap": "1.1",
+   "headers": [
+    {
+     "ns": "urn:exemplo:dto:v1",
+     "nome": "Autenticacao",
+     "tipo": "urn:exemplo:dto:v1|Autenticacao"
+    }
+   ],
+   "elemento": {
+    "ns": "urn:exemplo:api:v1",
+    "nome": "Salvar"
+   },
+   "tipo": "urn:exemplo:api:v1|Salvar#elemento"
+  }
+ },
+ "tipos": {
+  "urn:exemplo:api:v1|Salvar#elemento": {
+   "nome": "Salvar",
+   "ns": "urn:exemplo:api:v1",
+   "campos": [
+    {
+     "nome": "pedido",
+     "ns": "urn:exemplo:api:v1",
+     "tipo": "urn:exemplo:dto:v1|Pedido",
+     "min": 0,
+     "max": 1,
+     "nillable": true
+    }
+   ],
+   "documentado": false
+  },
+  "urn:exemplo:dto:v1|ArrayOfItemDoPedido": {
+   "nome": "ArrayOfItemDoPedido",
+   "ns": "urn:exemplo:dto:v1",
+   "campos": [
+    {
+     "nome": "ItemDoPedido",
+     "ns": "urn:exemplo:dto:v1",
+     "tipo": "urn:exemplo:dto:v1|ItemDoPedido",
+     "min": 0,
+     "max": -1,
+     "nillable": true
+    }
+   ],
+   "documentado": false
+  },
+  "urn:exemplo:dto:v1|Autenticacao": {
+   "nome": "Autenticacao",
+   "ns": "urn:exemplo:dto:v1",
+   "campos": [
+    {
+     "nome": "Token",
+     "ns": "urn:exemplo:dto:v1",
+     "tipo": "xsd:string",
+     "min": 0,
+     "max": 1,
+     "nillable": true
+    },
+    {
+     "nome": "Usuario",
+     "ns": "urn:exemplo:dto:v1",
+     "tipo": "xsd:string",
+     "min": 0,
+     "max": 1,
+     "nillable": true
+    }
+   ],
+   "documentado": false
+  },
+  "urn:exemplo:dto:v1|Cliente": {
+   "nome": "Cliente",
+   "ns": "urn:exemplo:dto:v1",
+   "campos": [
+    {
+     "nome": "Nome",
+     "ns": "urn:exemplo:dto:v1",
+     "tipo": "xsd:string",
+     "min": 0,
+     "max": 1,
+     "nillable": true,
+     "obrigatorio": true,
+     "classificavel": false,
+     "enum": null,
+     "formato": null,
+     "descricao": "Nome completo."
+    },
+    {
+     "nome": "CpfCnpj",
+     "ns": "urn:exemplo:dto:v1",
+     "tipo": "xsd:string",
+     "min": 0,
+     "max": 1,
+     "nillable": true,
+     "obrigatorio": true,
+     "classificavel": false,
+     "enum": null,
+     "formato": null,
+     "descricao": "CPF ou CNPJ, só dígitos."
+    },
+    {
+     "nome": "Email",
+     "ns": "urn:exemplo:dto:v1",
+     "tipo": "xsd:string",
+     "min": 0,
+     "max": 1,
+     "nillable": true,
+     "obrigatorio": false,
+     "classificavel": false,
+     "enum": null,
+     "formato": null,
+     "descricao": "E-mail de contato."
+    }
+   ],
+   "documentado": true
+  },
+  "urn:exemplo:dto:v1|ItemDoPedido": {
+   "nome": "ItemDoPedido",
+   "ns": "urn:exemplo:dto:v1",
+   "campos": [
+    {
+     "nome": "CodigoDoProduto",
+     "ns": "urn:exemplo:dto:v1",
+     "tipo": "xsd:int",
+     "min": 0,
+     "max": 1,
+     "nillable": false,
+     "obrigatorio": true,
+     "classificavel": false,
+     "enum": null,
+     "formato": null,
+     "descricao": "Código do produto."
+    },
+    {
+     "nome": "Quantidade",
+     "ns": "urn:exemplo:dto:v1",
+     "tipo": "xsd:decimal",
+     "min": 0,
+     "max": 1,
+     "nillable": false,
+     "obrigatorio": true,
+     "classificavel": false,
+     "enum": null,
+     "formato": null,
+     "descricao": "Quantidade."
+    },
+    {
+     "nome": "ValorUnitario",
+     "ns": "urn:exemplo:dto:v1",
+     "tipo": "xsd:decimal",
+     "min": 0,
+     "max": 1,
+     "nillable": false,
+     "obrigatorio": true,
+     "classificavel": false,
+     "enum": null,
+     "formato": null,
+     "descricao": "Valor de uma unidade."
+    }
+   ],
+   "documentado": true
+  },
+  "urn:exemplo:dto:v1|Pedido": {
+   "nome": "Pedido",
+   "ns": "urn:exemplo:dto:v1",
+   "campos": [
+    {
+     "nome": "Numero",
+     "ns": "urn:exemplo:dto:v1",
+     "tipo": "xsd:int",
+     "min": 0,
+     "max": 1,
+     "nillable": false,
+     "obrigatorio": true,
+     "classificavel": false,
+     "enum": null,
+     "formato": null,
+     "descricao": "Número do pedido."
+    },
+    {
+     "nome": "Situacao",
+     "ns": "urn:exemplo:dto:v1",
+     "tipo": "xsd:int",
+     "min": 0,
+     "max": 1,
+     "nillable": true,
+     "obrigatorio": true,
+     "classificavel": false,
+     "enum": "SituacaoDoPedido",
+     "formato": null,
+     "descricao": "Situação do pedido. Valores permitidos: SituacaoDoPedido"
+    },
+    {
+     "nome": "DataDoPedido",
+     "ns": "urn:exemplo:dto:v1",
+     "tipo": "xsd:dateTime",
+     "min": 0,
+     "max": 1,
+     "nillable": false,
+     "obrigatorio": true,
+     "classificavel": false,
+     "enum": null,
+     "formato": "yyyy-MM-dd",
+     "descricao": "Data do pedido. Formato: (yyyy-MM-dd)"
+    },
+    {
+     "nome": "DataDeEntrega",
+     "ns": "urn:exemplo:dto:v1",
+     "tipo": "xsd:dateTime",
+     "min": 0,
+     "max": 1,
+     "nillable": true,
+     "obrigatorio": false,
+     "classificavel": false,
+     "enum": null,
+     "formato": "yyyy-MM-dd",
+     "descricao": "Data de entrega, quando já marcada. Formato: (yyyy-MM-dd)"
+    },
+    {
+     "nome": "Cliente",
+     "ns": "urn:exemplo:dto:v1",
+     "tipo": "urn:exemplo:dto:v1|Cliente",
+     "min": 0,
+     "max": 1,
+     "nillable": true,
+     "obrigatorio": true,
+     "classificavel": false,
+     "enum": null,
+     "formato": null,
+     "descricao": "Quem comprou."
+    },
+    {
+     "nome": "Itens",
+     "ns": "urn:exemplo:dto:v1",
+     "tipo": "urn:exemplo:dto:v1|ArrayOfItemDoPedido",
+     "min": 0,
+     "max": 1,
+     "nillable": true,
+     "obrigatorio": true,
+     "classificavel": false,
+     "enum": null,
+     "formato": null,
+     "descricao": "Itens do pedido."
+    },
+    {
+     "nome": "PossuiDesconto",
+     "ns": "urn:exemplo:dto:v1",
+     "tipo": "xsd:boolean",
+     "min": 0,
+     "max": 1,
+     "nillable": true,
+     "obrigatorio": false,
+     "classificavel": false,
+     "enum": null,
+     "formato": "0 = Falso, 1 = Verdadeiro",
+     "descricao": "Indica se há desconto. Formato: (0 = Falso, 1 = Verdadeiro)"
+    },
+    {
+     "nome": "ValorDoDesconto",
+     "ns": "urn:exemplo:dto:v1",
+     "tipo": "xsd:decimal",
+     "min": 0,
+     "max": 1,
+     "nillable": true,
+     "obrigatorio": false,
+     "classificavel": false,
+     "enum": null,
+     "formato": null,
+     "descricao": "Obrigatório quando PossuiDesconto = 1."
+    },
+    {
+     "nome": "Observacao",
+     "ns": "urn:exemplo:dto:v1",
+     "tipo": "xsd:string",
+     "min": 0,
+     "max": 1,
+     "nillable": true,
+     "obrigatorio": false,
+     "classificavel": false,
+     "enum": null,
+     "formato": null,
+     "descricao": "Texto livre."
+    }
+   ],
+   "documentado": true
+  }
+ },
+ "divergencias_doc_wsdl": []
+}

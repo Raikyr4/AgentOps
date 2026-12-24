@@ -6,8 +6,8 @@ export type EngineName = 'claude' | 'codex';
 
 /**
  * O que o agente pode fazer no computador, do menor para o maior:
- * - leitura: só lê (claude --permission-mode plan, codex --sandbox read-only)
- * - editar: edita arquivos na pasta do projeto (claude acceptEdits, codex workspace-write)
+ * - leitura: só lê (claude --permission-mode dontAsk sem as ferramentas de gravar e rodar comandos, codex --sandbox read-only)
+ * - editar: edita arquivos na pasta do projeto (claude acceptEdits sem Bash/PowerShell, codex workspace-write)
  * - comandos: edita e roda comandos (claude acceptEdits + Bash, codex workspace-write)
  * - total: sem checagem nenhuma (claude --dangerously-skip-permissions,
  *   codex --dangerously-bypass-approvals-and-sandbox)
@@ -59,11 +59,56 @@ export interface RunOptions {
   steer?: (deliver: ((text: string) => boolean) | undefined) => void;
   /** Prefixos locais que o AgentOps exige aprovar. */
   approvalCommands?: readonly string[];
+  /** Pastas que esta máquina libera para leitura sem cartão (Claude, Editar e Comandos). Arquivos de credenciais continuam bloqueados. */
+  readDirs?: readonly string[];
+  /** Servidores MCP do próprio AgentOps (HTTP local), como o navegador embutido. Liberados sem pedir aprovação. */
+  mcpServers?: McpServerSpec[];
+  /** Claude in Chrome (`--chrome`): a extensão do Chrome da máquina, com as ferramentas liberadas. Só o Claude. */
+  chrome?: boolean;
+  /** Pastas de plugin do Claude Code (`--plugin-dir`): comandos e plugins da conta padrão da máquina. Só o Claude. */
+  pluginDirs?: string[];
 }
 
+/** Uma pergunta da ferramenta AskUserQuestion do Claude Code (uma skill pedindo uma escolha ao usuário). */
+export interface AskQuestion {
+  question: string;
+  header?: string;
+  options: { label: string; description?: string }[];
+  multiSelect?: boolean;
+}
+
+/** Uma ação que a permissão do CLI recusou no turno. */
+export interface PermissionDenial {
+  tool: string;
+  /** Arquivo, comando ou endereço, quando há. */
+  detail?: string;
+  /** Id da chamada da ferramenta (uso interno do motor: some antes do evento `done`). */
+  id?: string;
+}
+
+/**
+ * Servidor MCP por HTTP local. O token vai numa variável de ambiente do CLI (nunca na linha de comando):
+ * o Claude lê `${VAR}` no cabeçalho e o Codex usa `bearer_token_env_var`.
+ */
+export interface McpServerSpec {
+  /** Letras, números e _ (vira o prefixo das ferramentas: mcp__<nome>__...). */
+  name: string;
+  url: string;
+  token: string;
+}
+
+/** Nome da variável de ambiente com o token do servidor. */
+export const mcpTokenEnv = (name: string) => `AGENTOPS_MCP_${name.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_TOKEN`;
+
+/** Nome seguro para o CLI (as ferramentas viram mcp__<nome>__<ferramenta>). */
+export const mcpName = (name: string) => name.replace(/[^A-Za-z0-9_]/g, '_');
+
 export interface Usage {
+  /** Entrada fora da cache. O contexto do turno é entrada + cache lida + cache criada. */
   inputTokens?: number;
   outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheCreationTokens?: number;
 }
 
 export interface SubagentActivity {
@@ -88,8 +133,17 @@ export type EngineEvent =
   | { type: 'subagent'; activity: SubagentActivity }
   /** A lista de passos do plano inteira, a cada atualização. */
   | { type: 'plan'; steps: PlanStep[] }
-  | { type: 'approval'; command: string; cwd: string; signal: AbortSignal; respond: (approved: boolean) => void }
-  | { type: 'done'; sessionId?: string; text: string; usage?: Usage }
+  /**
+   * Pedido de aprovação. `command`: o comando (sem `kind` ou `comando`), o arquivo a gravar (`arquivo`), o arquivo ou a pasta a ler
+   * fora das pastas do turno (`leitura`) ou a ferramenta com o que ela vai fazer (`ferramenta`). `detail`: a pasta que a aprovação
+   * libera até o fim do turno (leitura) ou a explicação do CLI.
+   */
+  | { type: 'approval'; kind?: 'comando' | 'arquivo' | 'leitura' | 'ferramenta'; command: string; detail?: string; cwd: string; signal: AbortSignal; respond: (approved: boolean) => void }
+  /** Perguntas de uma skill ao usuário (AskUserQuestion), respondidas no meio do turno. `respond(undefined)`: sem resposta. */
+  | { type: 'question'; questions: AskQuestion[]; signal: AbortSignal; respond: (answers: Record<string, string> | undefined) => void }
+  /** Skills que o CLI carregou no turno (para o menu do / na conversa). */
+  | { type: 'skills'; names: string[] }
+  | { type: 'done'; sessionId?: string; text: string; usage?: Usage; denials?: PermissionDenial[] }
   /** Uso das janelas da assinatura, como o CLI informou no meio do turno (só o Claude manda). */
   | { type: 'limits'; janelas: UsageWindow[] }
   /** Uma mensagem entregue no meio do turno foi recusada pelo CLI (o turno acabou antes). */

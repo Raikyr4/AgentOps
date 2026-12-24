@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ArrowLeft, Brain, Bug, ChevronDown, CircleOff, Dices, Eye, FileText, Gauge, Loader2, Plus, Server, ShieldAlert, ShieldCheck, Sparkles, Trash2, Workflow as WorkflowIcon, Wrench, X } from 'lucide-react';
-import type { Agent, AgentLogs, AgentSonar, Config, EngineName, SonarConfigState, SonarSeverity, SonarType } from '../../../shared/api';
+import { AppWindow, ArrowLeft, BookOpen, Brain, Bug, ChevronDown, CircleOff, Dices, Eye, FileText, Gauge, Globe, Loader2, Lock, Plus, Search, Server, ShieldAlert, ShieldCheck, Sparkles, Timer, Trash2, Workflow as WorkflowIcon, Wrench, X } from 'lucide-react';
+import type { Agent, AgentBrowser, AgentLimit, AgentLogs, AgentSonar, Config, EngineName, SonarConfigState, SonarSeverity, SonarType } from '../../../shared/api';
 import { SONAR_SEVERITIES, SONAR_SEVERITY_LABEL, SONAR_TYPE_LABEL, SONAR_TYPES } from '../../../shared/sonar';
+import { agentBrowserYaml, normalizeSite } from '../../../shared/browser';
 import { cn, errMsg } from '@/lib/utils';
 import { AgentFace, colorOf, CORES, faceOf, humorOf, HUMORES, ROSTO_NOME, ROSTOS } from './ui/face';
 import { Field, Input, Textarea } from './ui/input';
@@ -35,6 +36,10 @@ export function AgentForm({ agent, config, pastaInicial, onSaved, onDeleted, onB
   const [instrucoes, setInstrucoes] = useState(agent?.instrucoes ?? '');
   const [logs, setLogs] = useState<AgentLogs | undefined>(agent?.logs);
   const [sonar, setSonar] = useState<AgentSonar | undefined>(agent?.sonar);
+  const [navegador, setNavegador] = useState<AgentBrowser | undefined>(agent?.navegador);
+  const [casos, setCasos] = useState<boolean>(!!agent?.casos);
+  const [chrome, setChrome] = useState<boolean>(!!agent?.chrome);
+  const [limite, setLimite] = useState<AgentLimit | undefined>(agent?.limite);
   const [error, setError] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -42,7 +47,8 @@ export function AgentForm({ agent, config, pastaInicial, onSaved, onDeleted, onB
   const dirty = !agent || nome !== agent.nome || titulo !== (agent.titulo ?? '') || motor !== agent.motor || (modelo ?? '') !== (agent.modelo ?? '') ||
     (esforco ?? '') !== (agent.esforco ?? '') || (rosto ?? '') !== (agent.rosto ?? '') || (cor ?? '') !== (agent.cor ?? '') || (humor ?? '') !== (agent.humor ?? '') ||
     JSON.stringify(skills) !== JSON.stringify(agent.skills) || instrucoes !== agent.instrucoes || JSON.stringify(logs ?? null) !== JSON.stringify(agent.logs ?? null)
-    || JSON.stringify(sonar ?? null) !== JSON.stringify(agent.sonar ?? null);
+    || JSON.stringify(sonar ?? null) !== JSON.stringify(agent.sonar ?? null) || JSON.stringify(navegador ?? null) !== JSON.stringify(agent.navegador ?? null)
+    || casos !== !!agent.casos || chrome !== !!agent.chrome || (limite?.acoes ?? 0) !== (agent.limite?.acoes ?? 0);
   const usedBy = config?.workflows.filter((w) => samePath(w.origem, agent?.origem) && w.passos.some((p) => p.agente === agent?.nome)).map((w) => w.nome) ?? [];
   const available = config?.skills ?? [];
   const unknown = skills.filter((s) => !available.some((k) => k.nome === s));
@@ -52,7 +58,10 @@ export function AgentForm({ agent, config, pastaInicial, onSaved, onDeleted, onB
     setSaving(true);
     setError(undefined);
     try {
-      const arquivo = await window.agentops.saveAgent(pasta, { nome: nome.trim(), titulo: titulo.trim() || undefined, motor, modelo: modelo?.trim() || undefined, esforco, rosto, cor, humor, skills, logs, sonar, instrucoes }, agent?.arquivo);
+      const arquivo = await window.agentops.saveAgent(pasta, {
+        nome: nome.trim(), titulo: titulo.trim() || undefined, motor, modelo: modelo?.trim() || undefined, esforco, rosto, cor, humor, skills, logs, sonar, navegador,
+        ...(casos ? { casos: true } : {}), ...(chrome ? { chrome: true } : {}), ...(limite?.acoes ? { limite } : {}), instrucoes,
+      }, agent?.arquivo);
       setSaved(true);
       setTimeout(() => setSaved(false), 1600);
       await onSaved(arquivo, nome.trim(), pasta);
@@ -100,7 +109,7 @@ export function AgentForm({ agent, config, pastaInicial, onSaved, onDeleted, onB
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="mr-1 text-xs text-text-muted">Começar de um modelo:</span>
           {MODELOS.map((m) => (
-            <button key={m.nome} onClick={() => { setNome(m.nome); setTitulo(m.titulo); setInstrucoes(m.instrucoes); setLogs(m.logs); setSonar(m.sonar); setRosto(m.rosto); setCor(m.cor); setHumor(m.humor); }}
+            <button key={m.nome} onClick={() => { setNome(m.nome); setTitulo(m.titulo); setInstrucoes(m.instrucoes); setLogs(m.logs); setSonar(m.sonar); setNavegador(m.navegador); setChrome(false); setCasos(!!m.casos); setLimite(m.limite); setRosto(m.rosto); setCor(m.cor); setHumor(m.humor); }}
               className="flex items-center gap-1.5 rounded-full border border-border-strong px-2.5 py-1 text-xs text-text-muted hover:bg-surface-hover hover:text-text [&_svg]:size-3.5">
               {m.icon}{m.titulo}
             </button>
@@ -149,6 +158,10 @@ export function AgentForm({ agent, config, pastaInicial, onSaved, onDeleted, onB
       <LogsMission value={logs} onChange={setLogs} />
 
       <SonarMission value={sonar} onChange={setSonar} pasta={pasta} />
+
+      <BrowserMission value={navegador} onChange={setNavegador} chrome={chrome} onChrome={setChrome} motor={motor} />
+
+      <CasesAndLimit casos={casos} onCasos={setCasos} limite={limite} onLimite={setLimite} />
 
       <Section title="Habilidades" action={<span className="text-xs text-text-dim">{skills.length} atribuída(s)</span>}>
         {!available.length && !unknown.length ? (
@@ -357,6 +370,98 @@ function SonarMission({ value, onChange, pasta }: { value?: AgentSonar; onChange
   );
 }
 
+// ---------- navegador embutido ----------
+
+/** Navegador do AgentOps: liga o acesso e, opcional, limita os sites. À parte, o Claude in Chrome (a extensão do Chrome da máquina). */
+function BrowserMission({ value, onChange, chrome, onChrome, motor }: {
+  value?: AgentBrowser; onChange: (v: AgentBrowser | undefined) => void; chrome: boolean; onChrome: (v: boolean) => void; motor: string;
+}) {
+  const [texto, setTexto] = useState('');
+  const [aviso, setAviso] = useState<string>();
+  const sites = value?.sites ?? [];
+  const leitura = value?.modo === 'leitura';
+  const montar = (lista: string[], soLeitura: boolean): AgentBrowser => ({ ...(soLeitura ? { modo: 'leitura' as const } : {}), ...(lista.length ? { sites: lista } : {}) });
+  const mudarSites = (lista: string[]) => onChange(montar(lista, leitura));
+  const adicionar = () => {
+    const novos = texto.split(/[\s,;]+/).filter(Boolean);
+    if (!novos.length) return;
+    const validos = novos.map(normalizeSite).filter((x): x is string => !!x);
+    if (validos.length < novos.length) setAviso('Use só o domínio, como empresa.zendesk.com.');
+    else setAviso(undefined);
+    if (validos.length) mudarSites([...new Set([...sites, ...validos])]);
+    setTexto('');
+  };
+  const linha = value ? agentBrowserYaml(value) : '';
+  return (
+    <Section title="Navegador" action={<span className="text-xs text-text-dim">sites com login</span>}>
+      <div className="grid grid-cols-2 gap-2">
+        {[
+          { on: false, icon: <CircleOff />, titulo: 'Sem navegador', texto: 'Trabalha só com o pedido, o código e as ferramentas do motor.' },
+          { on: true, icon: <Globe />, titulo: 'Usar o navegador', texto: 'Abre e lê páginas no navegador do AgentOps com os logins que você fez nele (Zendesk, Jira, painéis). Você acompanha ao lado da conversa.' },
+        ].map((m) => (
+          <button key={String(m.on)} type="button" onClick={() => onChange(m.on ? value ?? {} : undefined)}
+            className={cn('flex flex-col gap-1 rounded-lg border p-3 text-left transition-colors [&_svg]:size-4',
+              !!value === m.on ? 'border-accent/60 bg-accent/10' : 'border-border bg-surface hover:bg-surface-hover')}>
+            <span className={cn('flex items-center gap-1.5 text-sm font-medium', !!value === m.on ? 'text-text' : 'text-text-secondary')}>{m.icon}{m.titulo}</span>
+            <span className="text-xs text-text-muted">{m.texto}</span>
+          </button>
+        ))}
+      </div>
+      {value && (
+        <>
+          <div className="flex flex-col gap-2 rounded-lg border border-border bg-surface/60 px-3 py-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 flex items-center gap-1.5 text-xs text-text-muted"><Globe className="size-3.5" />Sites</span>
+              {!sites.length && <span className="rounded-full bg-accent/15 px-2 py-0.5 text-xs font-medium text-accent-text">Qualquer site</span>}
+              {sites.map((site) => (
+                <span key={site} className="flex h-6 max-w-[320px] items-center gap-1 rounded-full border border-accent/40 bg-accent/10 pl-2 pr-1 font-mono text-[11.5px] text-text">
+                  <span className="truncate">{site}</span>
+                  <button type="button" onClick={() => mudarSites(sites.filter((x) => x !== site))} aria-label={`Tirar ${site}`} className="rounded-full p-0.5 text-text-dim hover:bg-white/10 hover:text-text"><X className="size-3" /></button>
+                </span>
+              ))}
+              <input value={texto} onChange={(e) => setTexto(e.target.value)} onBlur={adicionar}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); adicionar(); } }}
+                placeholder={sites.length ? 'Mais um site' : 'empresa.zendesk.com'} spellCheck={false}
+                className="h-6 min-w-[160px] flex-1 rounded-full border border-border-strong bg-black/10 px-2.5 text-xs text-text outline-none placeholder:text-text-dim" />
+            </div>
+            {aviso && <p className="text-[11.5px] text-warning">{aviso}</p>}
+            <p className="text-[11.5px] text-text-dim">
+              {sites.length
+                ? 'O agente só abre estes sites e os subdomínios deles; o resto é recusado.'
+                : 'O agente pode abrir qualquer endereço. Liste os sites para ele ficar só neles.'}
+            </p>
+          </div>
+          <Group>
+            <Row icon={<Lock />} label="Só leitura neste agente" chevron={false} onClick={() => onChange(montar(sites, !leitura))}
+              sub="Abre, lê, consulta e lê anexos, mas não clica, não digita e não baixa, mesmo que a permissão da máquina deixe.">
+              <Switch checked={leitura} onChange={(v) => onChange(montar(sites, v))} label="Só leitura neste agente" />
+            </Row>
+          </Group>
+          <p className="px-1 text-xs text-text-dim">
+            Entre nos sites pela aba Navegador antes: o agente usa a sessão que está lá, e campos de senha são recusados.
+            As instruções dele pedem confirmação antes de mudar dados (responder, fechar um chamado); com a permissão Só leitura, ele não clica nem digita.
+            Consultas POST (Kibana, Grafana, WIQL), downloads e a máscara de dados pessoais são regras desta máquina, nos ajustes do Navegador.
+            No arquivo fica <code className="font-mono">{linha}</code>.
+          </p>
+        </>
+      )}
+      <Group>
+        <Row icon={<AppWindow />} label="Claude in Chrome" chevron={false} onClick={() => onChrome(!chrome)}
+          sub="Usa o seu Chrome pela extensão Claude in Chrome, com os logins de lá. O Chrome precisa estar aberto com a extensão conectada; no nível Só leitura o agente só abre e lê páginas.">
+          <Switch checked={chrome} onChange={onChrome} label="Claude in Chrome" />
+        </Row>
+      </Group>
+      {chrome && (
+        <p className={cn('px-1 text-xs', motor === 'claude' ? 'text-text-dim' : 'text-warning')}>
+          {motor === 'claude'
+            ? <>No arquivo fica <code className="font-mono">chrome: sim</code>. Para rodar sozinho (agenda), prefira o navegador do AgentOps: o Chrome pode estar fechado.</>
+            : 'O Claude in Chrome é uma opção do Claude Code: com o motor Codex, este agente roda sem ele.'}
+        </p>
+      )}
+    </Section>
+  );
+}
+
 // ---------- missão de produção (logs do Kibana) ----------
 
 type EnvOption = { chave: string; n: number; rotulo?: string };
@@ -434,6 +539,7 @@ const MISSOES: { id: AgentLogs['modo'] | 'nenhuma'; icon: ReactNode; titulo: str
   { id: 'nenhuma', icon: <CircleOff />, titulo: 'Sem logs', texto: 'Trabalha só com o pedido e o código.' },
   { id: 'erros', icon: <Bug />, titulo: 'Caçar bugs', texto: 'Recebe os erros de produção priorizados (regressão, novos, mais clientes) com stack e amostras, e propõe correções.' },
   { id: 'prevencao', icon: <ShieldCheck />, titulo: 'Prevenir bugs', texto: 'Recebe os pontos quentes do código nos logs e revisa os fluxos ao redor atrás de bugs que ainda não aconteceram.' },
+  { id: 'consulta', icon: <Search />, titulo: 'Consultar quando precisar', texto: 'Não recebe nada no começo: pergunta aos logs durante a análise (um erro, abrangência por cliente e versão, busca ao vivo no Kibana).' },
 ];
 
 const JANELAS = [{ h: 24, r: '24 h' }, { h: 72, r: '3 dias' }, { h: 168, r: '7 dias' }, { h: 720, r: '30 dias' }];
@@ -455,7 +561,7 @@ function LogsMission({ value, onChange }: { value?: AgentLogs; onChange: (v: Age
   };
   return (
     <Section title="Missão de produção" action={<span className="text-xs text-text-dim">logs do Kibana</span>}>
-      <div className="grid grid-cols-3 gap-2">
+      <div className="grid grid-cols-2 gap-2">
         {MISSOES.map((m) => (
           <button key={m.id} type="button"
             onClick={() => { setPrevia({}); onChange(m.id === 'nenhuma' ? undefined : { ...value, modo: m.id }); }}
@@ -466,7 +572,16 @@ function LogsMission({ value, onChange }: { value?: AgentLogs; onChange: (v: Age
           </button>
         ))}
       </div>
-      {value && (
+      {value?.modo === 'consulta' && (
+        <>
+          <EnvironmentScope value={value.ambientes ?? []} onChange={(ambientes) => onChange({ ...value, ambientes: ambientes.length ? ambientes : undefined })} />
+          <p className="px-1 text-xs text-text-dim">
+            O agente recebe as ferramentas logs_erros, logs_erro, logs_abrangencia, logs_buscar (ao vivo no Kibana, já mascarado) e versao_cliente.
+            A versão vista nos logs é só um indício: confira na fonte oficial de versões. No arquivo fica <code className="font-mono">logs: {value.ambientes?.length ? '{ modo: consulta, ambientes: [...] }' : 'consulta'}</code>.
+          </p>
+        </>
+      )}
+      {value && value.modo !== 'consulta' && (
         <>
           <div className="flex flex-wrap items-center gap-3 px-1 text-xs text-text-muted">
             <span className="flex items-center gap-1.5">Janela
@@ -500,7 +615,54 @@ function LogsMission({ value, onChange }: { value?: AgentLogs; onChange: (v: Age
   );
 }
 
-const MODELOS: { nome: string; titulo: string; icon: ReactNode; logs?: AgentLogs; sonar?: AgentSonar; rosto: string; cor: string; humor: string; instrucoes: string }[] = [
+// ---------- base de casos e limite de ações ----------
+
+const LIMITES = [20, 40, 80, 150];
+
+/** Base de casos da pasta (fichas em casos/) e teto de ações do agente num turno. */
+function CasesAndLimit({ casos, onCasos, limite, onLimite }: {
+  casos: boolean;
+  onCasos: (v: boolean) => void;
+  limite?: AgentLimit;
+  onLimite: (v: AgentLimit | undefined) => void;
+}) {
+  const acoes = limite?.acoes;
+  const [texto, setTexto] = useState(acoes ? String(acoes) : '');
+  useEffect(() => setTexto(acoes ? String(acoes) : ''), [acoes]);
+  const aplicar = (t: string) => {
+    const n = Number(t);
+    onLimite(t.trim() && Number.isFinite(n) && n > 0 ? { acoes: Math.min(1000, Math.max(5, Math.round(n))) } : undefined);
+  };
+  return (
+    <Section title="Memória e limites">
+      <Group>
+        <Row icon={<BookOpen />} label="Base de casos" chevron={false} onClick={() => onCasos(!casos)}
+          sub="Busca casos parecidos já analisados e grava a ficha do caso em casos/ na pasta do agente. Vai para o Git junto com os agentes (Enviar).">
+          <Switch checked={casos} onChange={onCasos} label="Base de casos" />
+        </Row>
+        <Row icon={<Timer />} label="Limite de ações por turno" chevron={false}
+          sub={acoes ? `Passou de ${acoes} ações (ler, buscar, abrir...), o AgentOps para o turno e guarda a sessão: "continue" segue de onde parou.` : 'Sem limite: o agente decide quando parar.'}
+          value={
+            <span className="flex items-center gap-1">
+              {LIMITES.map((n) => (
+                <button key={n} type="button" onClick={(e) => { e.stopPropagation(); onLimite(acoes === n ? undefined : { acoes: n }); }}
+                  className={cn('h-6 rounded-full px-2 text-xs', acoes === n ? 'bg-accent/15 text-accent-text' : 'text-text-muted hover:bg-surface-hover hover:text-text')}>{n}</button>
+              ))}
+              <input type="number" min={5} max={1000} value={texto} placeholder="-" onClick={(e) => e.stopPropagation()}
+                onChange={(e) => setTexto(e.target.value)} onBlur={(e) => aplicar(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') aplicar((e.target as HTMLInputElement).value); }}
+                aria-label="Limite de ações" className="h-6 w-14 rounded-md border border-border-strong bg-black/10 px-1.5 text-center text-xs text-text outline-none" />
+            </span>
+          } />
+      </Group>
+      <p className="px-1 text-xs text-text-dim">
+        O limite conta as ações do agente principal; subagentes que ele abrir contam como uma ação.
+        {(casos || acoes) ? <> No arquivo fica <code className="font-mono">{[casos ? 'casos: sim' : '', acoes ? `limite: { acoes: ${acoes} }` : ''].filter(Boolean).join(' / ')}</code>.</> : null}
+      </p>
+    </Section>
+  );
+}
+
+const MODELOS: { nome: string; titulo: string; icon: ReactNode; logs?: AgentLogs; sonar?: AgentSonar; navegador?: AgentBrowser; casos?: boolean; limite?: AgentLimit; rosto: string; cor: string; humor: string; instrucoes: string }[] = [
   {
     nome: 'cacador-de-bugs', titulo: 'Caçador de bugs', icon: <Bug />, logs: { modo: 'erros' }, rosto: 'losange', cor: '#e94741', humor: 'attentif',
     instrucoes: [
@@ -545,6 +707,19 @@ const MODELOS: { nome: string; titulo: string; icon: ReactNode; logs?: AgentLogs
       '- Classifique cada um: corrigir agora, próxima sprint, monitorar ou ruído (e por quê).',
       '- Para os urgentes, aponte o arquivo provável e quem deveria olhar (pelo git log).',
       '- Termine com um resumo de 5 linhas para mandar no canal do time.',
+    ].join('\n'),
+  },
+  {
+    nome: 'analista-de-chamados', titulo: 'Analista de chamados', icon: <Globe />, navegador: {}, casos: true, limite: { acoes: 80 }, rosto: 'nuage', cor: '#8855fd', humor: 'curieux',
+    instrucoes: [
+      'Você analisa chamados de suporte no navegador do AgentOps (por exemplo, no Zendesk) e cruza com o código deste projeto.',
+      '',
+      '- Antes de começar, confira se a sessão do site está aberta. Se pedir login, pare e peça para a pessoa entrar pela aba Navegador.',
+      '- No Zendesk, prefira a API do próprio site (requisicao em /api/v2/tickets/<id>.json e /api/v2/tickets/<id>/comments.json) a ler a tela.',
+      '- Para cada chamado: o que o cliente relata, desde quando, ambiente e versão, passos para reproduzir e o que já foi respondido.',
+      '- Agrupe os chamados parecidos, aponte a causa provável no código e diga se é bug, dúvida de uso ou configuração.',
+      '- Não responda, não feche e não altere chamados sem a pessoa pedir.',
+      '- Termine com uma tabela: chamado, resumo, classificação, causa provável e próximo passo.',
     ].join('\n'),
   },
 ];

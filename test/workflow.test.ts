@@ -141,6 +141,14 @@ test('YAML do workflow: ida e volta com instrução, recebe, respostas e condiç
   assert.throws(() => parseWorkflow('nome: x\npassos:\n  - agente: a\n    recebe: [tudo]\n', 'workflows/x.yaml'), /recebe/);
 });
 
+test('YAML do workflow: motor do passo vai e volta e motor inválido é recusado', () => {
+  const yaml = serializeWorkflow({ nome: 'x', passos: [{ agente: 'front', motor: 'codex', modelo: 'gpt-x' }, { agente: 'qa' }] });
+  assert.match(yaml, /motor: codex/);
+  const wf = parseWorkflow(yaml, 'workflows/x.yaml');
+  assert.deepEqual(wf.passos, [{ agente: 'front', motor: 'codex', modelo: 'gpt-x' }, { agente: 'qa' }]);
+  assert.throws(() => parseWorkflow('nome: x\npassos:\n  - agente: a\n    motor: gpt\n', 'workflows/x.yaml'), /motor "gpt" inválido/);
+});
+
 test('YAML antigo (tarefa com {{}} e se em texto) é lido no formato novo', () => {
   const wf = parseWorkflow([
     'nome: velho',
@@ -211,4 +219,37 @@ test('runner: respostas passam adiante e passo com condição falsa é pulado', 
   const skip = msgs.at(-1)!;
   assert.equal(skip.papel, 'info');
   assert.match(skip.texto, /Passo 3 pulado: a condição \(fazer_front é sim\)/);
+});
+
+test('runner: passo com outro motor não leva o modelo nem o esforço do agente', async () => {
+  const config: Config = {
+    agents: [{ nome: 'front', motor: 'claude', modelo: 'opus', esforco: 'high', skills: [], instrucoes: 'Front.', arquivo: 'agents/front.md' }],
+    skills: [],
+    workflows: [{
+      nome: 'fluxo',
+      passos: [{ agente: 'front', motor: 'codex' }, { agente: 'front', motor: 'codex', modelo: 'gpt-x' }, { agente: 'front' }],
+      arquivo: 'workflows/fluxo.yaml',
+    }],
+    problemas: [],
+  };
+  const store = new Store(':memory:');
+  const calls: RunOptions[] = [];
+  const runner = new Runner({
+    store, config: () => config, accountDir: async () => undefined, emit: () => {},
+    runTurn: async function* (opts) {
+      calls.push(opts);
+      yield { type: 'text', text: 'ok' };
+      yield { type: 'done', text: 'ok' };
+    },
+  });
+  const proj = store.addProject('p', mkdtempSync(join(tmpdir(), 'agentops-wf-')));
+  const chat = store.createChat(proj.id, { tipo: 'workflow', nome: 'fluxo' });
+  await runner.send(chat.id, 'tela nova');
+
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls.map((c) => [c.engine, c.model, c.effort]), [
+    ['codex', undefined, undefined],
+    ['codex', 'gpt-x', undefined],
+    ['claude', 'opus', 'high'],
+  ]);
 });

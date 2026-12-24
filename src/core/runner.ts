@@ -11,14 +11,18 @@
 
 import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { isAbsolute, join } from 'node:path';
 import { extractQuestion, QUESTION_INSTRUCTION } from './question.ts';
 import { confirmProposal, extractProposal, plannerInstructions, type Proposal, type ProposalTarget } from './planner.ts';
 import { workflowProblems, type Agent, type Config, type Skill } from './config.ts';
-import { scopedConfig } from './library.ts';
+import { folderRoot, scopedConfig } from './library.ts';
 import { answersInstruction, describeCondition, evalCondition, extractAnswers, formatValue, RECEBE_PADRAO, type AnswerField, type Recebe, type Vars } from './workflow.ts';
-import type { Chat, Message, Pause, Store, TaskItem, ToolUse } from './db.ts';
+import type { AgentExtras, Chat, Message, MessageUsage, Pause, Store, TaskItem, ToolUse } from './db.ts';
 import type { FileChange, Snapshot } from './changes.ts';
-import { minPermission, type EngineEvent, type EngineName, type PermissionLevel, type RunOptions, type SubagentActivity } from '../engine/types.ts';
+import { minPermission, type EngineEvent, type EngineName, type McpServerSpec, type PermissionDenial, type PermissionLevel, type RunOptions, type SubagentActivity, type Usage } from '../engine/types.ts';
+import type { AgentBrowser } from '../shared/browser.ts';
+import type { AskQuestion } from '../engine/types.ts';
+import { leadingSkill, type BridgeInput, type SkillBridge } from './skill-bridge.ts';
 
 /** Para o chat transformar o que o agente cita em link clicável. */
 export const FILES_INSTRUCTION = [
@@ -42,6 +46,8 @@ export type RunEvent =
   /** Conta em que o turno roda (`dir` vazio = login padrão da máquina). Vale até o evento `fim` do chat. */
   | { tipo: 'conta'; chatId: string; motor: EngineName; dir: string }
   | { tipo: 'approval'; chatId: string; pedido: PendingApproval | null }
+  /** Skills que o Claude Code carregou no turno (para o menu "/" da conversa). */
+  | { tipo: 'skills'; chatId: string; nomes: string[] }
   | { tipo: 'mensagem'; chatId: string; mensagem: Message }
   /** Fila de mensagens da conversa. `agora`: o turno em andamento aceita mensagem no meio. */
   | { tipo: 'fila'; chatId: string; fila: QueuedMessage[]; agora: boolean }
@@ -72,9 +78,51 @@ export interface LiveState {
 
 export interface PendingApproval {
   id: string;
+  /** O comando inteiro; num download, o que vai ser gravado e de onde; numa leitura ou gravação, o caminho. */
   comando: string;
   pasta: string;
   expiraEm: number;
+  /**
+   * Sem valor: comando. `arquivo`: gravação que o Claude Code protege ou fora das pastas do turno (`comando` é o arquivo).
+   * `leitura`: leitura fora das pastas do turno. `ferramenta`: outra ferramenta que o Claude Code quer usar.
+   * `pergunta`: o agente perguntou no meio do turno (`perguntas`); responde-se com answerQuestion.
+   */
+  tipo?: 'comando' | 'download' | 'arquivo' | 'leitura' | 'ferramenta' | 'pergunta';
+  /** O que a aprovação libera (a pasta inteira, numa leitura) ou o motivo que o Claude Code deu. */
+  detalhe?: string;
+  perguntas?: AskQuestion[];
+}
+
+/** Respostas de uma pergunta do meio do turno: o texto de cada pergunta -> a opção escolhida (ou o texto digitado). */
+export type QuestionAnswers = Record<string, string>;
+
+/** Só as perguntas que o agente fez, com texto curto (o resto é descartado). */
+export function cleanAnswers(respostas: Record<string, unknown>, perguntas: AskQuestion[]): QuestionAnswers | undefined {
+  const out: QuestionAnswers = {};
+  for (const p of perguntas) {
+    const v = respostas[p.question];
+    if (typeof v === 'string' && v.trim()) out[p.question] = v.trim().slice(0, 4000);
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** Acesso de um turno ao navegador embutido: o servidor MCP com o token do turno e a orientação extra. */
+export interface BrowserAccess {
+  server: McpServerSpec;
+  instructions?: string;
+  /** Encerra o acesso (o token deixa de valer). */
+  release: () => void;
+}
+
+/** Pedido de acesso ao navegador num turno. `aprovar` pergunta na conversa (download); a regra da máquina decide se ele vale. */
+export interface BrowserAccessRequest {
+  chatId: string;
+  agente: string;
+  navegador: AgentBrowser;
+  permissao: PermissionLevel;
+  /** Pasta onde o turno roda (destino dos downloads). */
+  cwd?: string;
+  aprovar?: (texto: string, pasta: string) => Promise<boolean>;
 }
 
 export interface RunnerDeps {
@@ -93,14 +141,30 @@ export interface RunnerDeps {
   /** Teto de permissão desta máquina (ajuste local). Sem isso: editar. */
   permissionCeiling?: () => PermissionLevel;
   approvalCommands?: () => readonly string[];
+  /** Pastas que esta máquina libera para leitura sem cartão (Contas > Leitura liberada). */
+  readFolders?: () => readonly string[];
   canApprove?: () => boolean;
   approvalTimeoutMs?: number;
+  /** Quanto uma pergunta do meio do turno espera a resposta (padrão 10 minutos). */
+  questionTimeoutMs?: number;
+  /**
+   * Skills que o Claude Code enxerga como /nome no turno: as das pastas de agentes e as do Claude da máquina.
+   * Sem isso, o turno roda sem elas (as do AgentOps chamadas com /nome entram nas instruções, como no Codex).
+   */
+  skillBridge?: (input: BridgeInput) => SkillBridge;
   /**
    * Contexto extra do agente no início do turno (os logs de produção, para agentes com `logs:`).
    * Vazio ou erro: o agente roda só com as instruções dele.
    */
   /** Contexto de produção do agente (logs do Kibana, SonarQube), lido na pasta onde ele vai rodar. */
   agentContext?: (agent: Agent, cwd: string) => string | undefined;
+  /** Navegador embutido para agentes com `navegador:`. Sem isso (ou erro), o agente roda sem navegador. */
+  browserAccess?: (req: BrowserAccessRequest) => BrowserAccess | Promise<BrowserAccess>;
+  /**
+   * Ferramentas do AgentOps (logs de produção, base de casos) para agentes com `logs:` ou `casos:`.
+   * undefined: o agente não tem nenhuma. Erro: o turno segue sem elas.
+   */
+  toolsAccess?: (req: { chatId: string; agente: string; permissao: PermissionLevel; logs?: AgentExtras['logs']; casos?: string }) => BrowserAccess | undefined | Promise<BrowserAccess | undefined>;
   /** Resumo do que o agente mexeu (Git da pasta do projeto). Sem isso, as mensagens não trazem arquivos. */
   changes?: {
     snapshot: (cwd: string) => Promise<Snapshot | undefined>;
@@ -127,6 +191,62 @@ export function buildInstructions(agent: Pick<Agent, 'nome' | 'instrucoes' | 'sk
     for (const s of used) parts.push(skillBlock(s));
   }
   return parts.filter(Boolean).join('\n\n');
+}
+
+/**
+ * Pastas das skills que o agente usa (arquivos de apoio: referências, modelos, scripts) e a pasta `skills/` da pasta do
+ * agente, onde ele pode criar uma skill nova (sem ela, o CLI recusa gravar fora das pastas do turno).
+ */
+export function skillDirs(agent: Pick<Agent, 'skills'> & { origem?: string }, skills: Skill[]): string[] {
+  const pastas = agent.skills.map((n) => skills.find((s) => s.nome === n)?.pasta).filter((p): p is string => !!p && isAbsolute(p));
+  const raiz = agent.origem && isAbsolute(agent.origem) ? join(folderRoot(agent.origem), 'skills') : undefined;
+  if (raiz && existsSync(raiz)) pastas.push(raiz);
+  return [...new Set(pastas)];
+}
+
+/**
+ * Ferramentas do AgentOps, teto de ações e pastas das skills que o agente leva para o turno (vem do frontmatter).
+ * As pastas das skills vão ao CLI como pastas extras (`--add-dir` no Claude): o agente lê os arquivos de apoio sem pedir
+ * e, do nível Editar para cima, edita as skills e cria outras na pasta dele.
+ */
+export function agentExtras(agent: Pick<Agent, 'logs' | 'casos' | 'limite' | 'origem' | 'skills' | 'chrome'>, skills: Skill[] = []): AgentExtras | undefined {
+  const pastas = skillDirs(agent, skills);
+  const e: AgentExtras = {
+    ...(agent.logs ? { logs: agent.logs.ambientes?.length ? { ambientes: agent.logs.ambientes } : {} } : {}),
+    ...(agent.casos && agent.origem ? { casos: folderRoot(agent.origem) } : {}),
+    ...(agent.limite?.acoes ? { limite: agent.limite.acoes } : {}),
+    ...(pastas.length ? { pastas } : {}),
+    ...(agent.chrome ? { chrome: true as const } : {}),
+  };
+  return Object.keys(e).length ? e : undefined;
+}
+
+const NIVEL_NOME: Record<PermissionLevel, string> = { leitura: 'Só leitura', editar: 'Editar arquivos', comandos: 'Comandos', total: 'Total' };
+
+/** Aviso do que a permissão recusou no turno, com o que muda cada nível. */
+export function denialText(recusas: PermissionDenial[], nivel: PermissionLevel): string {
+  const itens = recusas.slice(0, 6).map((r) => (r.detail ? `${r.tool} (${r.detail.length > 90 ? `${r.detail.slice(0, 90)}…` : r.detail})` : r.tool));
+  const mais = recusas.length > itens.length ? ` e mais ${recusas.length - itens.length}` : '';
+  const dica = nivel === 'leitura'
+    ? 'Para gravar arquivos ou rodar comandos, suba a permissão em Contas.'
+    : nivel === 'editar'
+      ? 'No nível Editar os comandos não rodam; o nível Comandos libera (os da lista de aprovação pedem confirmação).'
+      : nivel === 'comandos'
+        ? 'Comandos da lista de aprovação e gravações protegidas pedem confirmação na conversa; sem resposta em 2 minutos, são negados.'
+        : '';
+  return [`A permissão desta máquina (${NIVEL_NOME[nivel]}) recusou neste turno: ${itens.join(', ')}${mais}.`, dica].filter(Boolean).join(' ');
+}
+
+/** Tokens do turno no formato da mensagem. */
+export function messageUsage(u: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheCreationTokens?: number } | undefined, acoes: number): MessageUsage | undefined {
+  const out: MessageUsage = {
+    ...(u?.inputTokens != null ? { entrada: u.inputTokens } : {}),
+    ...(u?.outputTokens != null ? { saida: u.outputTokens } : {}),
+    ...(u?.cacheReadTokens ? { cacheLida: u.cacheReadTokens } : {}),
+    ...(u?.cacheCreationTokens ? { cacheCriada: u.cacheCreationTokens } : {}),
+    ...(acoes ? { acoes } : {}),
+  };
+  return Object.keys(out).length ? out : undefined;
 }
 
 /** Skills chamadas no texto com `/nome` (que o agente ainda não tem): entram só neste turno. */
@@ -196,7 +316,8 @@ export function parseTodos(name: string, input: unknown): TaskItem[] | undefined
 export function toolDetail(input: unknown): string | undefined {
   if (!input || typeof input !== 'object') return undefined;
   const i = input as Record<string, unknown>;
-  for (const k of ['command', 'file_path', 'path', 'pattern', 'url', 'query', 'description', 'prompt']) {
+  // ref, filtro, tecla e acao: ferramentas do navegador (o texto digitado não aparece na lista).
+  for (const k of ['command', 'file_path', 'path', 'pattern', 'url', 'query', 'description', 'prompt', 'ref', 'filtro', 'tecla', 'acao']) {
     const v = i[k];
     if (typeof v === 'string' && v.trim()) return v.trim().slice(0, 300);
   }
@@ -225,7 +346,11 @@ export class Runner {
   private running = new Map<string, AbortController>();
   private readonly deps: RunnerDeps;
   private lives = new Map<string, LiveState>();
-  private approvals = new Map<string, { pedido: PendingApproval; resolve: (approved: boolean) => void }>();
+  private approvals = new Map<string, { pedido: PendingApproval; minimo: PermissionLevel; resolve: (r: boolean | QuestionAnswers) => void }>();
+  /** Skills que o Claude Code carregou no último turno (para o menu "/"). */
+  private skillNames: string[] = [];
+  /** Um pedido de aprovação por vez em cada conversa; os outros esperam a vez. */
+  private approvalQueue = new Map<string, Promise<unknown>>();
   private queues = new Map<string, QueuedMessage[]>();
   /** Entrega de mensagens no meio do turno, ligada pelo motor enquanto o turno aceita. */
   private steerers = new Map<string, (texto: string) => boolean>();
@@ -353,10 +478,24 @@ export class Runner {
 
   answerApproval(chatId: string, id: string, approved: boolean): boolean {
     const pending = this.approvals.get(chatId);
-    if (!pending || pending.pedido.id !== id) return false;
-    const allowed = minPermission('comandos', this.permission()) === 'comandos';
+    if (!pending || pending.pedido.id !== id || pending.pedido.tipo === 'pergunta') return false;
+    const allowed = minPermission(pending.minimo, this.permission()) === pending.minimo;
     pending.resolve(approved === true && allowed && this.deps.canApprove?.() !== false);
     return true;
+  }
+
+  /** Resposta de uma pergunta do meio do turno (null: a pessoa dispensou). */
+  answerQuestion(chatId: string, id: string, respostas: QuestionAnswers | null): boolean {
+    const pending = this.approvals.get(chatId);
+    if (!pending || pending.pedido.id !== id || pending.pedido.tipo !== 'pergunta') return false;
+    const limpas = respostas && typeof respostas === 'object' ? cleanAnswers(respostas, pending.pedido.perguntas ?? []) : undefined;
+    pending.resolve(limpas && this.deps.canApprove?.() !== false ? limpas : false);
+    return true;
+  }
+
+  /** Skills que o Claude Code carregou no último turno. */
+  nativeSkills(): string[] {
+    return [...this.skillNames];
   }
 
   denyApprovals(): void {
@@ -364,21 +503,57 @@ export class Runner {
   }
 
   private waitForApproval(chatId: string, ev: Extract<EngineEvent, { type: 'approval' }>, turnSignal: AbortSignal): Promise<boolean> {
-    const signal = AbortSignal.any([ev.signal, turnSignal]);
+    return this.askApproval(chatId, { comando: ev.command, pasta: ev.cwd }, AbortSignal.any([ev.signal, turnSignal]), 'comandos');
+  }
+
+  /**
+   * Download pedido por um agente no navegador: no nível Total passa direto; em Só leitura nunca; nos outros
+   * níveis pergunta na conversa (mesma espera de 2 minutos dos comandos; sem resposta, nega).
+   */
+  private approveDownload(chatId: string, permissao: PermissionLevel, texto: string, pasta: string, signal: AbortSignal): Promise<boolean> {
+    if (permissao === 'total') return Promise.resolve(true);
+    if (permissao === 'leitura') return Promise.resolve(false);
+    return this.askApproval(chatId, { comando: texto, pasta, tipo: 'download' }, signal, 'editar');
+  }
+
+  /** Pergunta na conversa e espera a resposta (ou o tempo acabar). `minimo`: nível da máquina para a aprovação valer. */
+  private async askApproval(chatId: string, pedido: Pick<PendingApproval, 'comando' | 'pasta' | 'tipo' | 'detalhe'>, signal: AbortSignal, minimo: PermissionLevel): Promise<boolean> {
+    return (await this.enqueue(chatId, pedido, signal, minimo, this.deps.approvalTimeoutMs ?? 120_000)) === true;
+  }
+
+  /** Pergunta do agente no meio do turno (AskUserQuestion): espera a resposta mais tempo que uma aprovação. */
+  private async askQuestion(chatId: string, perguntas: AskQuestion[], pasta: string, signal: AbortSignal): Promise<QuestionAnswers | undefined> {
+    const r = await this.enqueue(chatId, { comando: perguntas.map((p) => p.question).join('\n'), pasta, tipo: 'pergunta', perguntas }, signal, 'editar', this.deps.questionTimeoutMs ?? 600_000);
+    return typeof r === 'object' ? r : undefined;
+  }
+
+  /** Um pedido por vez em cada conversa: o próximo espera o anterior ser respondido. */
+  private enqueue(chatId: string, pedido: Omit<PendingApproval, 'id' | 'expiraEm'>, signal: AbortSignal, minimo: PermissionLevel, timeout: number): Promise<boolean | QuestionAnswers> {
+    const anterior = this.approvalQueue.get(chatId) ?? Promise.resolve();
+    const vez = anterior.then(() => this.showApproval(chatId, pedido, signal, minimo, timeout));
+    const fila = vez.catch(() => false);
+    this.approvalQueue.set(chatId, fila);
+    void fila.then(() => {
+      if (this.approvalQueue.get(chatId) === fila) this.approvalQueue.delete(chatId);
+    });
+    return vez;
+  }
+
+  private showApproval(chatId: string, dados: Omit<PendingApproval, 'id' | 'expiraEm'>, signal: AbortSignal, minimo: PermissionLevel, timeout: number): Promise<boolean | QuestionAnswers> {
     if (signal.aborted || this.deps.canApprove?.() === false) return Promise.resolve(false);
-    const timeout = this.deps.approvalTimeoutMs ?? 120_000;
-    const pedido = { id: randomUUID(), comando: ev.command, pasta: ev.cwd, expiraEm: Date.now() + timeout };
+    const { tipo, ...resto } = dados;
+    const pedido: PendingApproval = { id: randomUUID(), ...resto, expiraEm: Date.now() + timeout, ...(tipo && tipo !== 'comando' ? { tipo } : {}) };
     return new Promise((resolve) => {
-      const finish = (approved: boolean) => {
+      const finish = (r: boolean | QuestionAnswers) => {
         clearTimeout(timer);
         signal.removeEventListener('abort', onAbort);
         this.approvals.delete(chatId);
-        resolve(approved && !signal.aborted && Date.now() < pedido.expiraEm);
+        resolve(!signal.aborted && Date.now() < pedido.expiraEm ? r : false);
         this.deps.emit({ tipo: 'approval', chatId, pedido: null });
       };
       const onAbort = () => finish(false);
       const timer = setTimeout(onAbort, timeout);
-      this.approvals.set(chatId, { pedido, resolve: finish });
+      this.approvals.set(chatId, { pedido, minimo, resolve: finish });
       signal.addEventListener('abort', onAbort, { once: true });
       this.deps.emit({ tipo: 'approval', chatId, pedido });
     });
@@ -529,11 +704,15 @@ export class Runner {
         motor: agent.motor,
         modelo: chat.modelo || agent.modelo,
         esforco: chat.esforco || agent.esforco,
-        instructions: [buildInstructions(agent, cfg.skills), this.context(agent, cwd), extraSkillsInstructions(texto, cfg.skills, agent.skills), QUESTION_INSTRUCTION, FILES_INSTRUCTION].filter(Boolean).join('\n\n'),
+        // No Claude as skills chamadas com /nome rodam pelo próprio CLI (skillBridge); no Codex entram nas instruções.
+        instructions: [buildInstructions(agent, cfg.skills), this.context(agent, cwd), this.mentioned(agent.motor, texto, cfg.skills, agent.skills), QUESTION_INSTRUCTION, FILES_INSTRUCTION].filter(Boolean).join('\n\n'),
         autor: agent.nome,
         permissao: this.permission(),
         chave: chat.repoAgente ? 'agente' : `agente:${agent.nome}`,
         pedido: texto,
+        navegador: agent.navegador,
+        extras: agentExtras(agent, cfg.skills),
+        skills: cfg.skills,
       });
     } else if (alvo.tipo === 'planejar') {
       const { config, repo } = this.deps.plannerConfig?.(this.origin(chat)) ?? { config: this.scoped(this.origin(chat)), repo: undefined };
@@ -545,7 +724,8 @@ export class Runner {
     } else if (alvo.tipo === 'direto') {
       await this.turn({
         chatId: chat.id, cwd, prompt: texto, signal, conta: chat.conta,
-        instructions: extraSkillsInstructions(texto, this.scoped(this.origin(chat)).skills, []) || undefined,
+        instructions: this.mentioned(alvo.motor, texto, this.scoped(this.origin(chat)).skills, []) || undefined,
+        skills: this.scoped(this.origin(chat)).skills,
         motor: alvo.motor, modelo: chat.modelo, esforco: chat.esforco, autor: alvo.motor, permissao: this.permission(), chave: `direto:${alvo.motor}`,
       });
     }
@@ -556,6 +736,9 @@ export class Runner {
     return this.turn({
       chatId: chat.id, cwd, signal, prompt: texto, motor: pause.sessao.motor, conta: chat.conta,
       autor: pause.autor, chave: pause.chave, modelo: pause.modelo, esforco: pause.esforco, instructions: pause.instrucoes,
+      navegador: pause.navegador,
+      extras: pause.extras,
+      ...(chat.alvo.tipo === 'planejar' ? {} : { skills: this.scoped(this.origin(chat)).skills }),
       permissao: chat.alvo.tipo === 'planejar' ? 'leitura' : this.permission(),
       pedido: pause.pedido, pausa: pause, passo: wf?.passo, totalPassos: wf?.definicao.passos.length,
       workflow: wf?.definicao.nome, estado: wf, respostas: wf?.definicao.passos[wf.passo - 1]?.respostas,
@@ -581,10 +764,15 @@ export class Runner {
 
     if (retomar && (retomar.desde < 1 || retomar.desde > wf.passos.length)) return this.fail(chat.id, `O workflow "${nome}" não tem o passo ${retomar.desde}.`);
     const agentes = paused?.agentes ?? cfg!.agents.filter((a) => wf.passos.some((s) => s.agente === a.nome))
-      .map((a) => ({
-        nome: a.nome, motor: a.motor, modelo: a.modelo, esforco: a.esforco,
-        instrucoes: [buildInstructions(a, this.scoped(a.origem ?? achado?.origem ?? origem).skills), this.context(a, cwd), QUESTION_INSTRUCTION, FILES_INSTRUCTION].filter(Boolean).join('\n\n'),
-      }));
+      .map((a) => {
+        const skills = this.scoped(a.origem ?? achado?.origem ?? origem).skills;
+        const extras = agentExtras(a, skills);
+        return {
+          nome: a.nome, motor: a.motor, modelo: a.modelo, esforco: a.esforco, ...(a.navegador ? { navegador: a.navegador } : {}),
+          ...(extras ? { extras } : {}),
+          instrucoes: [buildInstructions(a, skills), this.context(a, cwd), QUESTION_INSTRUCTION, FILES_INSTRUCTION].filter(Boolean).join('\n\n'),
+        };
+      });
 
     let anterior = retomar?.anterior;
     // Variáveis do workflow: o pedido, a saída anterior e as respostas de cada passo (a mais nova vale).
@@ -607,14 +795,19 @@ export class Runner {
           continue;
         }
       }
+      // Passo com outro motor: o modelo e o esforço do agente são do motor dele e não valem aqui.
+      const outroMotor = !!passo.motor && passo.motor !== agent?.motor;
       const saida = resposta ? await this.resumeTurn(chat, cwd, signal, resposta.pause, resposta.texto) : await this.turn({
         chatId: chat.id, cwd, signal, conta: chat.conta,
         prompt: stepTask(passo, original, anterior, vars),
         respostas: passo.respostas,
-        motor: agent!.motor,
-        modelo: passo.modelo || agent!.modelo,
-        esforco: passo.esforco || agent!.esforco,
+        motor: passo.motor ?? agent!.motor,
+        modelo: passo.modelo || (outroMotor ? undefined : agent!.modelo),
+        esforco: passo.esforco || (outroMotor ? undefined : agent!.esforco),
         instructions: agent!.instrucoes,
+        navegador: agent!.navegador,
+        extras: agent!.extras,
+        skills: this.scoped(achado?.origem ?? origem).skills,
         autor: passo.agente,
         permissao: this.permission(),
         passo: i + 1,
@@ -646,6 +839,12 @@ export class Runner {
     pausa?: Pause;
     estado?: Pause['workflow'];
     planner?: Config;
+    /** Navegador embutido do agente (`navegador:`). */
+    navegador?: AgentBrowser;
+    /** Ferramentas do AgentOps (logs, casos) e teto de ações do agente. */
+    extras?: AgentExtras;
+    /** Skills das pastas de agentes que o Claude Code enxerga como /nome (a primeira de cada nome vale). */
+    skills?: Skill[];
   }): Promise<{ texto: string; respostas: Vars; pergunta?: Pause['pergunta'] } | undefined> {
     const { store, emit } = this.deps;
     const meta = { motor: t.motor, passo: t.passo, totalPassos: t.totalPassos, workflow: t.workflow, modelo: t.modelo, esforco: t.esforco, permissao: t.permissao };
@@ -695,6 +894,43 @@ export class Runner {
     let primeira = true;
     const subagentes: SubagentActivity[] = [];
     let tarefas: TaskItem[] | undefined;
+    // Navegador embutido: um token por turno, encerrado quando o turno acaba (de qualquer jeito).
+    let navegador: BrowserAccess | undefined;
+    if (t.navegador && this.deps.browserAccess) {
+      try {
+        navegador = await this.deps.browserAccess({
+          chatId: t.chatId, agente: t.autor, navegador: t.navegador, permissao: t.permissao, cwd: t.cwd,
+          aprovar: (texto, pasta) => this.approveDownload(t.chatId, t.permissao, texto, pasta, t.signal),
+        });
+      } catch (err) {
+        emit({ tipo: 'mensagem', chatId: t.chatId, mensagem: store.addMessage({ chatId: t.chatId, papel: 'info', autor: t.autor, texto: `O navegador não está disponível neste turno: ${(err as Error).message}`, ...meta }) });
+      }
+    }
+    // Logs e base de casos: mesmo modelo, outro servidor MCP local.
+    let doAgentOps: BrowserAccess | undefined;
+    if ((t.extras?.logs || t.extras?.casos) && this.deps.toolsAccess) {
+      try {
+        doAgentOps = await this.deps.toolsAccess({ chatId: t.chatId, agente: t.autor, permissao: t.permissao, logs: t.extras.logs, casos: t.extras.casos });
+      } catch (err) {
+        emit({ tipo: 'mensagem', chatId: t.chatId, mensagem: store.addMessage({ chatId: t.chatId, papel: 'info', autor: t.autor, texto: `As ferramentas do AgentOps (logs, casos) não estão disponíveis neste turno: ${(err as Error).message}`, ...meta }) });
+      }
+    }
+    const servidores = [navegador?.server, doAgentOps?.server].filter((s): s is McpServerSpec => !!s);
+    const limite = t.extras?.limite;
+    // Claude in Chrome é uma opção do Claude Code: no Codex o agente roda sem ele, e a conversa diz por quê.
+    const chrome = !!t.extras?.chrome && t.motor === 'claude';
+    if (t.extras?.chrome && !chrome) {
+      emit({ tipo: 'mensagem', chatId: t.chatId, mensagem: store.addMessage({ chatId: t.chatId, papel: 'info', autor: t.autor, texto: 'O Claude in Chrome só funciona no motor Claude: este turno roda no Codex sem ele.', ...meta }) });
+    }
+    // Skills como /nome no Claude: as das pastas de agentes e as do Claude da máquina (a conta do AgentOps não vê ~/.claude).
+    const ponte = t.motor === 'claude' && this.deps.skillBridge && !t.planner
+      ? this.deps.skillBridge({ skills: t.skills ?? [], accountDir: conta || undefined, cwd: t.cwd })
+      : undefined;
+    // A skill chamada no começo da mensagem: a pasta dela entra nas pastas do turno (arquivos de apoio sem pedir).
+    const chamada = ponte && leadingSkill(t.prompt);
+    const pastaChamada = chamada ? ponte.pastas.get(chamada) : undefined;
+    const addDirs = [...new Set([...(t.extras?.pastas ?? []), ...(ponte?.addDirs ?? []), ...(pastaChamada ? [pastaChamada] : [])])];
+    try {
     for (;;) {
       if (!primeira) {
         emit({ tipo: 'inicio', chatId: t.chatId, autor: t.autor, ...meta });
@@ -706,13 +942,37 @@ export class Runner {
       let texto = '';
       let erro: string | undefined;
       let sessionId: string | undefined;
+      let uso: Usage | undefined;
+      let recusas: PermissionDenial[] = [];
+      let respondeu = false;
+      // Cartão esperando a pessoa: a linha de atividade diz isso (e volta ao normal com a resposta).
+      const esperando = async <T,>(pedido: Promise<T>): Promise<T> => {
+        emit({ tipo: 'status', chatId: t.chatId, texto: 'Esperando a sua resposta…' });
+        try { return await pedido; } finally { emit({ tipo: 'status', chatId: t.chatId, texto: '' }); }
+      };
+      // Teto de ações (`limite:`): conta cada ação do agente principal uma vez; passou, o AgentOps para o turno.
+      let acoes = 0;
+      const corte = new AbortController();
+      const signal = limite ? AbortSignal.any([t.signal, corte.signal]) : t.signal;
       try {
         for await (const ev of this.deps.runTurn({
           engine: t.motor, prompt, cwd: t.cwd, model: t.modelo || undefined, effort: t.esforco || undefined, permission: t.permissao,
-          instructions: t.instructions, sessionId: saved?.sessionId, accountDir: conta || undefined, signal: t.signal,
+          instructions: [t.instructions, navegador?.instructions, doAgentOps?.instructions].filter(Boolean).join('\n\n') || undefined,
+          sessionId: saved?.sessionId, accountDir: conta || undefined, signal,
+          ...(addDirs.length ? { addDirs } : {}),
+          ...(ponte?.pluginDirs.length ? { pluginDirs: ponte.pluginDirs } : {}),
           approvalCommands: this.deps.approvalCommands?.(),
+          ...(this.deps.readFolders?.().length ? { readDirs: this.deps.readFolders() } : {}),
+          ...(servidores.length ? { mcpServers: servidores } : {}),
+          ...(chrome ? { chrome: true } : {}),
           steer: (deliver) => this.setSteer(t.chatId, deliver),
         })) {
+          if (corte.signal.aborted) break;
+          // O CLI respondeu: "Iniciando o Claude Code…" sai da linha de atividade.
+          if (!respondeu) {
+            respondeu = true;
+            emit({ tipo: 'status', chatId: t.chatId, texto: '' });
+          }
           if (ev.type === 'session') sessionId = ev.sessionId;
           else if (ev.type === 'text') {
             texto += ev.text;
@@ -725,8 +985,13 @@ export class Runner {
             else {
               if (ev.id) idsFerramenta.set(ev.id, ferramentas.length);
               ferramentas.push(f);
+              acoes++;
             }
             emit({ tipo: 'ferramenta', chatId: t.chatId, ferramenta: f, indice: conhecida ?? ferramentas.length - 1 });
+            if (limite && acoes > limite) {
+              corte.abort();
+              break;
+            }
             const lista = parseTodos(ev.name, ev.input);
             if (lista) {
               tarefas = lista;
@@ -736,7 +1001,18 @@ export class Runner {
             tarefas = ev.steps.map((p) => ({ texto: p.texto, estado: p.estado }));
             emit({ tipo: 'tarefas', chatId: t.chatId, tarefas });
           } else if (ev.type === 'approval') {
-            ev.respond(t.permissao === 'comandos' && await this.waitForApproval(t.chatId, ev, t.signal));
+            if (ev.kind === 'arquivo' || ev.kind === 'leitura' || ev.kind === 'ferramenta') {
+              // Gravação protegida (como .claude/skills), leitura fora das pastas do turno ou outra ferramenta: pergunta do Editar para cima.
+              const pode = t.permissao === 'editar' || t.permissao === 'comandos';
+              ev.respond(pode && await esperando(this.askApproval(t.chatId, { comando: ev.command, pasta: ev.cwd, tipo: ev.kind, ...(ev.detail ? { detalhe: ev.detail } : {}) }, AbortSignal.any([ev.signal, t.signal]), 'editar')));
+            } else ev.respond(t.permissao === 'comandos' && await esperando(this.waitForApproval(t.chatId, ev, t.signal)));
+          } else if (ev.type === 'question') {
+            // AskUserQuestion: o cartão de pergunta na conversa. Sem resposta, o agente segue sabendo que ninguém respondeu.
+            const pode = t.permissao === 'editar' || t.permissao === 'comandos';
+            ev.respond(pode ? await esperando(this.askQuestion(t.chatId, ev.questions, t.cwd, AbortSignal.any([ev.signal, t.signal]))) : undefined);
+          } else if (ev.type === 'skills') {
+            this.skillNames = ev.names;
+            emit({ tipo: 'skills', chatId: t.chatId, nomes: ev.names });
           } else if (ev.type === 'subagent') {
             const anterior = subagentes.findIndex((a) => a.id === ev.activity.id);
             const indice = anterior < 0 ? subagentes.length : anterior;
@@ -751,6 +1027,8 @@ export class Runner {
           } else if (ev.type === 'done') {
             texto = ev.text || texto;
             sessionId = ev.sessionId ?? sessionId;
+            uso = ev.usage;
+            recusas = ev.denials ?? [];
           } else if (ev.type === 'error') erro = ev.message;
         }
       } catch (err) {
@@ -760,6 +1038,13 @@ export class Runner {
       if (t.signal.aborted) {
         const parcial = texto.trim() ? `${texto}\n\n_(interrompido)_` : '_(interrompido)_';
         emit({ tipo: 'mensagem', chatId: t.chatId, mensagem: store.addMessage({ chatId: t.chatId, papel: 'assistant', autor: t.autor, texto: parcial, ferramentas, interrompido: true, subagentes, ...(tarefas && { tarefas }), ...meta, ...(await arquivosDoTurno()) }) });
+        if (t.chave && sessionId) store.setSession(t.chatId, t.chave, { sessionId, motor: t.motor, conta });
+        return undefined;
+      }
+      if (corte.signal.aborted) {
+        const aviso = `_(o AgentOps parou o turno: passou do limite de ${limite} ações do agente. Mande "continue" para seguir${t.chave ? ' na mesma sessão' : ''}, ou aumente o limite no agente.)_`;
+        const parcial = texto.trim() ? `${texto}\n\n${aviso}` : aviso;
+        emit({ tipo: 'mensagem', chatId: t.chatId, mensagem: store.addMessage({ chatId: t.chatId, papel: 'assistant', autor: t.autor, texto: parcial, ferramentas, interrompido: true, subagentes, ...(tarefas && { tarefas }), uso: messageUsage(uso, acoes), ...meta, ...(await arquivosDoTurno()) }) });
         if (t.chave && sessionId) store.setSession(t.chatId, t.chave, { sessionId, motor: t.motor, conta });
         return undefined;
       }
@@ -776,6 +1061,8 @@ export class Runner {
         return undefined;
       }
       if (t.chave && sessionId) store.setSession(t.chatId, t.chave, { sessionId, motor: t.motor, conta });
+      // O que a permissão recusou no turno: sem isso, a pessoa só vê o agente dizendo que não conseguiu.
+      if (recusas.length) emit({ tipo: 'mensagem', chatId: t.chatId, mensagem: store.addMessage({ chatId: t.chatId, papel: 'info', autor: t.autor, texto: denialText(recusas, t.permissao), ...meta }) });
       const answers = extractAnswers(texto, t.respostas ?? []);
       const question = t.pedido !== undefined ? extractQuestion(answers.texto) : { texto: answers.texto };
       let proposta: Proposal | undefined;
@@ -802,17 +1089,32 @@ export class Runner {
           pergunta: question.pergunta, sessao: { sessionId: sessionId ?? saved?.sessionId, motor: t.motor, conta },
           pedido: t.pedido!, prompt: t.pausa?.prompt ?? t.prompt, autor: t.autor, chave: t.chave, modelo: t.modelo,
           esforco: t.esforco, instrucoes: t.instructions, permissao: t.permissao, workflow: t.estado,
+          ...(t.navegador ? { navegador: t.navegador } : {}),
+          ...(t.extras ? { extras: t.extras } : {}),
         };
         emit({ tipo: 'mensagem', chatId: t.chatId, mensagem: store.addMessage({
-          chatId: t.chatId, papel: 'assistant', autor: t.autor, texto: question.texto, ferramentas, subagentes, ...(tarefas && { tarefas }), pergunta: question.pergunta, ...meta, ...(await arquivosDoTurno()),
+          chatId: t.chatId, papel: 'assistant', autor: t.autor, texto: question.texto, ferramentas, subagentes, ...(tarefas && { tarefas }), pergunta: question.pergunta, uso: messageUsage(uso, acoes), ...meta, ...(await arquivosDoTurno()),
         }, pause) });
         return { texto: question.texto, respostas: {}, pergunta: question.pergunta };
       }
       const r = t.planner ? { texto, respostas: answers.respostas } : answers;
       const respostas = Object.keys(r.respostas).length ? r.respostas as Record<string, string | number | boolean> : undefined;
-      emit({ tipo: 'mensagem', chatId: t.chatId, mensagem: store.addMessage({ chatId: t.chatId, papel: 'assistant', autor: t.autor, texto: r.texto, ferramentas, subagentes, ...(tarefas && { tarefas }), respostas, proposta, ...meta, ...(await arquivosDoTurno()) }, t.pausa ? null : undefined) });
+      emit({ tipo: 'mensagem', chatId: t.chatId, mensagem: store.addMessage({ chatId: t.chatId, papel: 'assistant', autor: t.autor, texto: r.texto, ferramentas, subagentes, ...(tarefas && { tarefas }), respostas, proposta, uso: messageUsage(uso, acoes), ...meta, ...(await arquivosDoTurno()) }, t.pausa ? null : undefined) });
       return r;
     }
+    } finally {
+      navegador?.release();
+      doAgentOps?.release();
+      ponte?.cleanup();
+    }
+  }
+
+  /**
+   * Skills do AgentOps chamadas com /nome: no Claude com a ponte de skills o próprio CLI roda a skill (nada nas instruções);
+   * no Codex, ou sem a ponte, o texto delas entra nas instruções do turno.
+   */
+  private mentioned(motor: EngineName, texto: string, skills: Skill[], jaTem: string[]): string {
+    return motor === 'claude' && this.deps.skillBridge ? '' : extraSkillsInstructions(texto, skills, jaTem);
   }
 
   /** Nível do turno: o teto da máquina (Contas). A permissão é de quem usa o AgentOps, não do agente. */

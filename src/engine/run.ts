@@ -2,16 +2,24 @@
 
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { claudeAdapter } from './claude.ts';
+import { claudeAdapter, claudeAsksHost } from './claude.ts';
 import { codexAdapter } from './codex.ts';
 import { codexTurn } from './codex-turn.ts';
-import { matchesApprovalCommand } from './approvals.ts';
+import { claudeHostDecision, type HostRequest } from './host-permissions.ts';
 import { killTree, spawnable } from './platform.ts';
 import type { EngineAdapter, EngineEvent, EngineName, ParseState, RunOptions } from './types.ts';
 
 const adapters: Record<EngineName, EngineAdapter> = {
   claude: claudeAdapter,
   codex: codexAdapter,
+};
+
+/** Resposta ao CLI quando a pessoa nega (ou o tempo acaba), por tipo de pedido. */
+const NEGADO: Record<'comando' | 'arquivo' | 'leitura' | 'ferramenta', string> = {
+  comando: 'Comando não aprovado no AgentOps.',
+  arquivo: 'Gravação não aprovada no AgentOps.',
+  leitura: 'Leitura fora das pastas da conversa não aprovada no AgentOps.',
+  ferramenta: 'Ferramenta não aprovada no AgentOps.',
 };
 
 export function getAdapter(engine: EngineName): EngineAdapter {
@@ -27,7 +35,12 @@ export function getAdapter(engine: EngineName): EngineAdapter {
 export async function* runTurn(opts: RunOptions): AsyncGenerator<EngineEvent> {
   const adapter = getAdapter(opts.engine);
   const codex = opts.engine === 'codex' && opts.approvalCommands?.length ? codexTurn(opts) : undefined;
-  const claudeHost = opts.engine === 'claude' && opts.permission === 'comandos' && !!opts.approvalCommands?.length;
+  // Editar e Comandos: o que o Claude Code perguntaria no terminal (comando, gravação ou leitura fora das pastas, pergunta) vira cartão na conversa.
+  const claudeHost = opts.engine === 'claude' && claudeAsksHost(opts.permission);
+  // Pastas liberadas para leitura: as da lista da máquina e as aprovadas no cartão neste turno (host-permissions.ts).
+  const liberadas: string[] = [...(opts.readDirs ?? [])];
+  // Chamadas que a pessoa decidiu num cartão: se negou, não foi a permissão da máquina (o aviso de recusas não as lista).
+  const decididas = new Set<string>();
   // Com mensagens no meio do turno (opts.steer), o Claude recebe o prompt como JSON e a entrada fica aberta.
   const claudeStream = opts.engine === 'claude' && (claudeHost || !!opts.steer);
   const duplex = !!codex || claudeStream;
@@ -143,24 +156,43 @@ export async function* runTurn(opts: RunOptions): AsyncGenerator<EngineEvent> {
         continue;
       }
       if (claudeHost && obj.type === 'control_request') {
-        const request = obj.request as { subtype?: string; tool_name?: string; input?: Record<string, unknown>; tool_use_id?: string } | undefined;
-        const command = request?.input?.command;
-        let approved = false;
-        if (request?.subtype === 'can_use_tool' && (request.tool_name === 'Bash' || request.tool_name === 'PowerShell')
-          && typeof command === 'string' && matchesApprovalCommand(command, opts.approvalCommands!)) {
-          yield { type: 'approval', command, cwd: opts.cwd, signal, respond: (decision) => { approved = decision; } };
-        }
-        const decision = approved && !signal.aborted
-          ? { behavior: 'allow', updatedInput: request?.input }
-          : { behavior: 'deny', message: 'Comando não autorizado pelo AgentOps.' };
+        const request = (obj.request ?? {}) as HostRequest & { tool_use_id?: string };
+        // O que o Claude Code perguntaria no terminal, o AgentOps pergunta na conversa (host-permissions.ts).
+        const d = claudeHostDecision(request, { permission: opts.permission ?? 'editar', accountDir: opts.accountDir, liberadas });
+        let decision: Record<string, unknown>;
+        if (d.action === 'allow') {
+          decision = { behavior: 'allow', updatedInput: request.input };
+        } else if (d.action === 'question') {
+          let answers: Record<string, string> | undefined;
+          yield { type: 'question', questions: d.questions, signal, respond: (a) => { answers = a; } };
+          if (request.tool_use_id) decididas.add(request.tool_use_id);
+          decision = answers && !signal.aborted
+            ? { behavior: 'allow', updatedInput: { ...request.input, answers } }
+            : { behavior: 'deny', message: 'O usuário não respondeu a tempo no AgentOps. Se ainda precisar da resposta, encerre o turno com um bloco pergunta.' };
+        } else if (d.action === 'approval') {
+          let approved = false;
+          yield { type: 'approval', kind: d.kind, command: d.command, ...(d.detail ? { detail: d.detail } : {}), cwd: opts.cwd, signal, respond: (ok) => { approved = ok; } };
+          if (request.tool_use_id) decididas.add(request.tool_use_id);
+          decision = approved && !signal.aborted
+            ? { behavior: 'allow', updatedInput: request.input, ...(d.grant.length ? { updatedPermissions: d.grant } : {}) }
+            : { behavior: 'deny', message: NEGADO[d.kind] };
+          // Leitura aprovada com a pasta liberada: as próximas leituras nela (mesmo as pedidas ao mesmo tempo) não perguntam de novo.
+          if (approved && d.kind === 'leitura' && d.detail && d.grant.length) liberadas.push(d.detail);
+        } else decision = { behavior: 'deny', message: d.message };
         send({ type: 'control_response', response: {
-          subtype: 'success', request_id: obj.request_id, response: { ...decision, toolUseID: request?.tool_use_id },
+          subtype: 'success', request_id: obj.request_id, response: { ...decision, toolUseID: request.tool_use_id },
         } });
         continue;
       }
       const events = codex ? await codex.receive(obj, state, send, signal) : adapter.parse(obj, state);
       for (const event of events) {
         if (event.type === 'session') clearTimeout(startupTimer);
+        if (event.type === 'done' && event.denials) {
+          // Fica só o que a permissão recusou (o que a pessoa negou num cartão ela já sabe); o id é interno.
+          const denials = event.denials.filter((d) => !d.id || !decididas.has(d.id)).map(({ id: _id, ...d }) => d);
+          yield { ...event, denials };
+          continue;
+        }
         yield event;
       }
       if (state.finished) accepting = false;

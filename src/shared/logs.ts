@@ -728,8 +728,11 @@ export interface ClientsView {
   linhas: string[];
 }
 
-/** O que um agente recebe dos logs, no frontmatter (`logs:`). */
-export type AgentLogsMode = 'erros' | 'prevencao';
+/**
+ * O que um agente recebe dos logs, no frontmatter (`logs:`). erros e prevencao trazem um resumo no começo da
+ * conversa; consulta não traz nada no começo. Em todos o agente consulta pelas ferramentas de logs.
+ */
+export type AgentLogsMode = 'erros' | 'prevencao' | 'consulta';
 
 export interface AgentLogs {
   modo: AgentLogsMode;
@@ -747,6 +750,7 @@ export interface AgentLogs {
 export const AGENT_LOGS_LABEL: Record<AgentLogsMode, string> = {
   erros: 'Caçar bugs nos logs',
   prevencao: 'Prevenir bugs',
+  consulta: 'Consultar os logs',
 };
 
 export const FINDING_STATUS_LABEL: Record<FindingStatus, string> = {

@@ -1,0 +1,80 @@
+{
+ "_comentario": "Regras condicionais que o XSD nao expressa. Caminhos relativos ao elemento-parametro <pedido> (ou ao 'contexto'). Tipos: exige, proibe, regex, iguais, data_ordem, nota. Fonte de cada regra em 'origem'.",
+ "parametro": "pedido",
+ "regras": [
+  {
+   "id": "PED01",
+   "tipo": "exige",
+   "severidade": "ERRO",
+   "se": [
+    {
+     "campo": "PossuiDesconto",
+     "igual": [
+      "1",
+      "true"
+     ]
+    }
+   ],
+   "campos": [
+    "ValorDoDesconto"
+   ],
+   "mensagem": "PossuiDesconto=1 sem ValorDoDesconto.",
+   "origem": "documentacao (Pedido.ValorDoDesconto)"
+  },
+  {
+   "id": "PED02",
+   "tipo": "proibe",
+   "severidade": "AVISO",
+   "se": [
+    {
+     "campo": "PossuiDesconto",
+     "igual": [
+      "0",
+      "false"
+     ]
+    }
+   ],
+   "campos": [
+    "ValorDoDesconto"
+   ],
+   "mensagem": "PossuiDesconto=0 mas o valor do desconto foi enviado.",
+   "origem": "consistencia"
+  },
+  {
+   "id": "PED03",
+   "tipo": "data_ordem",
+   "severidade": "ERRO",
+   "campos": [
+    "DataDoPedido",
+    "DataDeEntrega"
+   ],
+   "mensagem": "Entrega anterior ao pedido.",
+   "origem": "consistencia"
+  },
+  {
+   "id": "PED04",
+   "tipo": "regex",
+   "severidade": "AVISO",
+   "contexto": "**/ItemDoPedido",
+   "campo": "Quantidade",
+   "padrao": "0*[1-9]\\d*(\\.\\d+)?|0*\\.0*[1-9]\\d*",
+   "mensagem": "Quantidade zerada ou negativa.",
+   "origem": "consistencia"
+  },
+  {
+   "id": "PED05",
+   "tipo": "nota",
+   "severidade": "INFO",
+   "se": [
+    {
+     "campo": "Situacao",
+     "igual": [
+      "2"
+     ]
+    }
+   ],
+   "mensagem": "Pedido cancelado: a API ignora os itens enviados.",
+   "origem": "exemplo de licao tirada de um chamado"
+  }
+ ]
+}

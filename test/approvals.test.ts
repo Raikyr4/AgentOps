@@ -4,10 +4,11 @@ import { mkdtempSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_APPROVAL_COMMANDS, matchesApprovalCommand, parseApprovalCommands } from '../src/engine/approvals.ts';
+import { claudeApprovalSettings, codexApprovalRules, DEFAULT_APPROVAL_COMMANDS, matchesApprovalCommand, parseApprovalCommands } from '../src/engine/approvals.ts';
+import { PYTHON_APPROVAL_PREFIXES } from '../src/shared/support-tools.ts';
 import { runTurn } from '../src/engine/run.ts';
 import { Store } from '../src/core/db.ts';
-import { Runner, type RunEvent } from '../src/core/runner.ts';
+import { Runner, type PendingApproval, type RunEvent } from '../src/core/runner.ts';
 
 test('prefixos locais reconhecem comandos simples, executáveis Windows e wrappers dos CLIs', () => {
   assert.deepEqual(parseApprovalCommands([' git  push ', 'git push', 'gh pr create']), ['git push', 'gh pr create']);
@@ -90,6 +91,72 @@ for (const action of ['aprovar', 'negar', 'cancelar', 'fechar', 'expirar'] as co
     await runner.send(chat.id, 'Abra um PR');
     assert.equal(decision, action === 'aprovar');
     assert.equal(runner.pendingApproval(chat.id), undefined);
+    store.close();
+  });
+}
+
+test('aprovação dos scripts Python das ferramentas do time de suporte: prefixo de uma palavra só', () => {
+  const lista = parseApprovalCommands([...DEFAULT_APPROVAL_COMMANDS, ...PYTHON_APPROVAL_PREFIXES]);
+  assert.deepEqual(lista.slice(-3), ['python', 'python3', 'py']);
+  assert.equal(matchesApprovalCommand('python -I "C:/x/skills/verificador-de-sql/verificar_sql.py" a.sql', lista), true);
+  assert.equal(matchesApprovalCommand('py -3 x.py', lista), true);
+  assert.equal(matchesApprovalCommand('python3 x.py', lista), true);
+  assert.equal(matchesApprovalCommand('pytest -q', lista), false, 'prefixo é o programa inteiro');
+  assert.match(claudeApprovalSettings(lista, true), /"PowerShell\(python \*\)"/);
+  assert.match(codexApprovalRules(lista), /prefix_rule\(pattern=\[\["py","py\.exe","py\.cmd","py\.bat"\]\], decision="prompt"\)/);
+});
+
+for (const approved of [true, false]) {
+  test(`claude: gravação protegida vira pedido de aprovação no Editar (${approved ? 'aprovada' : 'negada'})`, { timeout: 10_000 }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agentops-write-test-'));
+    const bin = fileURLToPath(new URL('./fixtures/write-cli.mjs', import.meta.url));
+    const pedidos: [string | undefined, string][] = [];
+    let final: string | undefined;
+    let recusas: unknown;
+    for await (const ev of runTurn({ engine: 'claude', bin, cwd: dir, permission: 'editar', approvalCommands: DEFAULT_APPROVAL_COMMANDS, prompt: 'Crie a skill' })) {
+      if (ev.type === 'error') assert.fail(ev.message);
+      if (ev.type === 'approval') {
+        pedidos.push([ev.kind, ev.command]);
+        ev.respond(approved);
+      }
+      if (ev.type === 'done') {
+        final = ev.text;
+        recusas = ev.denials;
+      }
+    }
+    // O git push no Editar é negado sem perguntar: comandos só pedem aprovação no nível Comandos.
+    assert.deepEqual(pedidos, [['arquivo', '/proj/.claude/skills/nova/SKILL.md']]);
+    assert.equal(final, `${approved ? 'allow' : 'deny'},deny`);
+    assert.deepEqual(recusas, [{ tool: 'Bash', detail: 'git push' }]);
+  });
+}
+
+for (const [nivel, pede] of [['editar', true], ['comandos', true], ['leitura', false]] as const) {
+  test(`runner: gravação protegida ${pede ? 'pede aprovação' : 'é negada sem perguntar'} no nível ${nivel}, e o que foi recusado aparece na conversa`, async () => {
+    const store = new Store(':memory:');
+    const project = store.addProject('Teste', process.cwd());
+    const chat = store.createChat(project.id, { tipo: 'direto', motor: 'claude' });
+    let decision: boolean | undefined;
+    const pedidos: PendingApproval[] = [];
+    const runner: Runner = new Runner({
+      store, config: () => ({ agents: [], skills: [], workflows: [], problemas: [] }),
+      accountDir: async () => undefined, permissionCeiling: () => nivel, approvalTimeoutMs: 2_000,
+      runTurn: async function* () {
+        yield { type: 'approval', kind: 'arquivo', command: '/proj/.claude/skills/nova/SKILL.md', cwd: process.cwd(), signal: new AbortController().signal,
+          respond: (approved) => { decision = approved; } };
+        yield { type: 'done', text: 'Fim', denials: [{ tool: 'Bash', detail: 'npm test' }] };
+      },
+      emit: (ev: RunEvent) => {
+        if (ev.tipo !== 'approval' || !ev.pedido) return;
+        pedidos.push(ev.pedido);
+        runner.answerApproval(chat.id, ev.pedido.id, true);
+      },
+    });
+    await runner.send(chat.id, 'Crie a skill');
+    assert.equal(decision, pede);
+    assert.deepEqual(pedidos.map((p) => [p.tipo, p.comando]), pede ? [['arquivo', '/proj/.claude/skills/nova/SKILL.md']] : []);
+    const info = store.listMessages(chat.id).filter((m) => m.papel === 'info').map((m) => m.texto);
+    assert.ok(info.some((t) => /recusou neste turno: Bash \(npm test\)\./.test(t)), info.join(' | '));
     store.close();
   });
 }

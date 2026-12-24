@@ -10,7 +10,7 @@ import { agentTitle } from './ui/face';
 import { MenuContent, MenuItem, MenuLabel, MenuRoot, MenuSeparator, MenuTrigger } from './ui/menu';
 import { ENGINE_LABEL } from './EngineDot';
 import { AccountPicker, ModelPicker, TargetMenu } from './Pickers';
-import { useSkillMenu } from './SkillMenu';
+import { useNativeSkills, useSkillMenu } from './SkillMenu';
 import { HeaderTab, ViewHeader } from './ViewHeader';
 import { AttachmentDraftList, AttachmentPicker, useDraftAttachments } from './ComposerAttachments';
 
@@ -76,7 +76,9 @@ export function NewSession({ projects, chats, config, projectId, fixedAgent, onC
   const agent = fixedAgent ?? (alvo.tipo === 'agente' ? findItem(config?.agents, alvo.nome, alvo.pasta) : undefined);
   const workflow = alvo.tipo === 'workflow' ? findItem(config?.workflows, alvo.nome, alvo.pasta) : undefined;
   const motor: EngineName | undefined = 'motor' in alvo ? alvo.motor : agent?.motor;
-  const skillMenu = useSkillMenu(config, draft, setDraft, input, agent?.skills);
+  const nativas = useNativeSkills();
+  // As skills do Claude da máquina só rodam no Claude: no Codex o menu mostra só as do AgentOps.
+  const skillMenu = useSkillMenu(config, draft, setDraft, input, agent?.skills, motor === 'codex' ? undefined : nativas);
   const alvoNome = alvo.tipo === 'planejar' ? 'Planejar' : alvo.tipo === 'direto' ? ENGINE_LABEL[alvo.motor] : alvo.tipo === 'agente' ? agentTitle(alvo.nome) : alvo.nome;
 
   const pickFolder = async () => {

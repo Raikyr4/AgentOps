@@ -1,8 +1,8 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { AlertCircle, ArrowLeftRight, ArrowUp, Check, ChevronRight, CornerDownLeft, CircleDashed, Copy, FileDiff, FileText, FolderOpen, ImageIcon, GitBranch, Loader2, PanelRight, Paperclip, Plus, RotateCcw, ShieldCheck, SkipForward, Square, Terminal, X } from 'lucide-react';
+import { AlertCircle, ArrowLeftRight, ArrowUp, Check, ChevronRight, CornerDownLeft, CircleDashed, Copy, Download, FileDiff, FilePen, FileSearch, FileText, FolderOpen, Globe, ImageIcon, GitBranch, GitBranchPlus, Loader2, MessageCircleQuestion, PanelRight, Paperclip, Plus, RotateCcw, ShieldCheck, SkipForward, Square, Terminal, Wrench, X } from 'lucide-react';
 import { splitMessages, type QueuedMessage } from '../../../shared/api';
 import { fileName, isImage, splitAttachments, withAttachments } from '../../../shared/attachments';
-import type { Chat, ChatTarget, Config, EngineName, FileChange, LiveState, Message, PauseInfo, PendingApproval, PermissionLevel, Project, Proposal, TaskItem, ToolUse, Workflow } from '../../../shared/api';
+import type { Agent, Chat, ChatTarget, Config, EngineName, FileChange, LiveState, Message, PauseInfo, PendingApproval, PermissionLevel, Project, Proposal, TaskItem, ToolUse, Workflow } from '../../../shared/api';
 import { hideStreamingBlock } from '../../../core/question';
 import { PERMISSION_HINT, PERMISSION_LABEL } from '@/lib/permissions';
 import { cn, dayLabel, errMsg } from '@/lib/utils';
@@ -13,16 +13,18 @@ import { agentTitle } from './ui/face';
 import { ChatLinks, Markdown, OpenLink } from './Markdown';
 import { ENGINE_LABEL } from './EngineDot';
 import { AccountPicker, ModelPicker, TargetMenu, targetKey } from './Pickers';
-import { useSkillMenu } from './SkillMenu';
+import { useNativeSkills, useSkillMenu } from './SkillMenu';
 import { HeaderTab, TabShape, ViewHeader } from './ViewHeader';
 import { ProjectChatPanel } from './ProjectChatPanel';
+import { BrowserPane } from './browser/BrowserPane';
+import { BROWSER_VERB, browserToolName, useBrowser } from '@/lib/browser';
 import { AttachmentDraftList, AttachmentPicker, useDraftAttachments } from './ComposerAttachments';
 
 type Live = LiveState;
 
 const GAP_MS = 45 * 60_000;
 
-export function ChatView({ project, chat, config, running, onChatChange, onConfigChange, onNewChat, headerActions }: {
+export function ChatView({ project, chat, config, running, onChatChange, onConfigChange, onNewChat, onNewPhase, headerActions }: {
   project?: Project;
   chat: Chat;
   config: Config | null;
@@ -30,11 +32,15 @@ export function ChatView({ project, chat, config, running, onChatChange, onConfi
   onChatChange: () => void;
   onConfigChange: () => Promise<void>;
   onNewChat?: () => void;
+  /** Nova fase: conversa nova com o mesmo alvo, com o fim desta como ponto de partida no rascunho. */
+  onNewPhase?: (texto: string) => void;
   headerActions?: ReactNode;
 }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [live, setLive] = useState<Live | null>(null);
-  const [draft, setDraft] = useState('');
+  // Rascunho deixado por "Nova fase" na conversa anterior (lido uma vez).
+  const [draft, setDraft] = useState(() => sessionStorage.getItem(phaseDraftKey(chat.id)) ?? '');
+  useEffect(() => sessionStorage.removeItem(phaseDraftKey(chat.id)), [chat.id]);
   const [error, setError] = useState<string>();
   const [current, setCurrent] = useState(chat);
   const [pause, setPause] = useState<PauseInfo>();
@@ -46,6 +52,7 @@ export function ChatView({ project, chat, config, running, onChatChange, onConfi
   const [steerable, setSteerable] = useState(false);
   const attachments = useDraftAttachments(setError, submitting);
   const [panelOpen, setPanelOpen] = useState(true);
+  const browser = useDockedBrowser(chat.id, running);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -149,7 +156,9 @@ export function ChatView({ project, chat, config, running, onChatChange, onConfi
   const motorOf = (autor?: string): EngineName | undefined =>
     config?.agents.find((a) => a.nome === autor)?.motor ?? (autor === 'claude' || autor === 'codex' ? autor : undefined);
 
-  const skillMenu = useSkillMenu(config, draft, setDraft, input, agent?.skills);
+  const nativas = useNativeSkills();
+  // As skills do Claude da máquina só rodam no Claude: no Codex o menu mostra só as do AgentOps.
+  const skillMenu = useSkillMenu(config, draft, setDraft, input, agent?.skills, motor === 'codex' ? undefined : nativas);
 
   const update = async (patch: Partial<Pick<Chat, 'alvo' | 'modelo' | 'esforco' | 'conta'>>) => {
     try {
@@ -240,6 +249,20 @@ export function ChatView({ project, chat, config, running, onChatChange, onConfi
     }
   };
 
+  // Pergunta do agente no meio do turno: a resposta volta direto para o CLI (não vira mensagem da conversa).
+  const answerQuestion = async (id: string, respostas: Record<string, string> | null) => {
+    setAnsweringApproval(true);
+    try {
+      if (!await window.agentops.answerQuestion(chat.id, id, respostas)) {
+        setApproval((current) => current?.id === id ? null : current);
+      }
+    } catch (err) {
+      setError(errMsg(err));
+    } finally {
+      setAnsweringApproval(false);
+    }
+  };
+
   const avatarFor = (t: ChatTarget, size: number, live?: boolean) =>
     t.tipo === 'workflow' && workflow?.passos[0]
       ? <Avatar name={workflow.passos[0].agente} size={size} live={live} follow={live} />
@@ -280,13 +303,21 @@ export function ChatView({ project, chat, config, running, onChatChange, onConfi
             <Plus className="size-4" />
           </button>
         )}
-        <div className="ml-auto flex min-w-0 items-center gap-0.5">
+        {onNewPhase && messages.some((m) => m.papel === 'assistant') && (
+          <button title="Nova fase: conversa nova com o mesmo agente, partindo do fim desta (contexto menor e mais barato)" onClick={() => onNewPhase(phaseHandoff(current, messages))} disabled={running}
+            className="no-drag flex size-7 shrink-0 items-center justify-center rounded-sm text-text-muted hover:bg-surface-hover hover:text-text disabled:opacity-50">
+            <GitBranchPlus className="size-4" />
+          </button>
+        )}
+        <ConversationUsage messages={messages} />
+        <div className="ml-auto flex min-w-0 shrink-0 items-center gap-0.5">
           {alvo.tipo !== 'workflow' && motor && (
             <AccountPicker motor={motor} value={current.conta} disabled={running || !!pause} onChange={(conta) => void update({ conta: conta ?? '' })} />
           )}
           {alvo.tipo !== 'workflow' && motor && (
             <ModelPicker
               variant="pill"
+              className="overflow-hidden"
               motor={motor}
               value={{ modelo: current.modelo, esforco: current.esforco }}
               fallback={agent ? { modelo: agent.modelo, esforco: agent.esforco } : undefined}
@@ -316,6 +347,12 @@ export function ChatView({ project, chat, config, running, onChatChange, onConfi
             className="no-drag flex size-7 shrink-0 items-center justify-center rounded-md text-text-muted hover:bg-surface-hover hover:text-text">
             <FolderOpen className="size-4" />
           </button>}
+          <button type="button" title={browser.open ? 'Fechar o navegador (Ctrl+Shift+B)' : browser.usando ? 'O agente está usando o navegador: ver' : 'Abrir o navegador ao lado da conversa (Ctrl+Shift+B)'}
+            aria-label="Navegador" aria-expanded={browser.open} onClick={browser.toggle}
+            className={cn('no-drag relative flex size-7 shrink-0 items-center justify-center rounded-md hover:bg-surface-hover hover:text-text', browser.open ? 'bg-surface text-text' : 'text-text-muted')}>
+            <Globe className="size-4" />
+            {browser.usando && <span aria-hidden className="pulse absolute right-1 top-1 size-1.5 rounded-full bg-accent-text" />}
+          </button>
           {project && <button type="button" title={panelOpen ? 'Ocultar painel da conversa' : 'Mostrar painel da conversa'}
             aria-label="Painel da conversa" aria-expanded={panelOpen} aria-controls="project-chat-panel" onClick={() => setPanelOpen((open) => !open)}
             className={cn('no-drag flex size-7 shrink-0 items-center justify-center rounded-md hover:bg-surface-hover hover:text-text', panelOpen ? 'bg-surface text-text' : 'text-text-muted')}>
@@ -364,7 +401,9 @@ export function ChatView({ project, chat, config, running, onChatChange, onConfi
       <div className="shrink-0 px-1.5 pb-1.5">
         <div>
           {error && <Notice tone="danger">{error}</Notice>}
-          {approval && <ApprovalCard pedido={approval} busy={answeringApproval} onAnswer={(approved) => void answerApproval(approval.id, approved)} />}
+          {approval && (approval.tipo === 'pergunta'
+            ? <LiveQuestionCard key={approval.id} pedido={approval} busy={answeringApproval} onAnswer={(respostas) => void answerQuestion(approval.id, respostas)} />
+            : <ApprovalCard pedido={approval} busy={answeringApproval} onAnswer={(approved) => void answerApproval(approval.id, approved)} />)}
           {workflow && <WorkflowProgress workflow={workflow} messages={messages} live={live} running={running} pausedStep={pause?.workflow?.passo}
             onStop={() => void window.agentops.cancel(chat.id)}
             onRerun={rerun} onEnd={() => void discard()} />}
@@ -438,7 +477,9 @@ export function ChatView({ project, chat, config, running, onChatChange, onConfi
         </div>
       </div>
       </div>
-      {project && panelOpen && <ProjectChatPanel chatId={chat.id} project={project} messages={messages} live={live}
+      {browser.open && <DockedBrowser chatId={chat.id} width={browser.width} onWidth={browser.setWidth} onClose={browser.close}
+        aviso={browserNotice(alvo, alvoNome, agent, workflow, config)} />}
+      {project && panelOpen && !browser.open && <ProjectChatPanel chatId={chat.id} project={project} messages={messages} live={live}
         motor={motor} modelo={current.modelo || agent?.modelo} motorOf={motorOf} pausedMessageId={pause?.mensagemId} />}
       </div>
     </div>
@@ -577,23 +618,150 @@ function MessageView({ m, motor, showAuthor, chatColor, projetoId }: { m: Messag
       )}
       {m.respostas && <Answers values={m.respostas} />}
       {projetoId && !!m.arquivos?.length && <Files files={m.arquivos} projetoId={projetoId} />}
+      {m.uso && <UsageLine uso={m.uso} />}
     </div>
   );
 }
 
-function ApprovalCard({ pedido, busy, onAnswer }: { pedido: PendingApproval; busy: boolean; onAnswer: (approved: boolean) => void }) {
+const phaseDraftKey = (chatId: string) => `agentops:rascunho:${chatId}`;
+
+/** Ponto de partida da próxima fase: a ficha do caso, se houver, e o fim da conversa atual. */
+function phaseHandoff(chat: Chat, messages: Message[]): string {
+  const ultima = [...messages].reverse().find((m) => m.papel === 'assistant' && m.texto.trim());
+  const texto = ultima ? ultima.texto.trim() : '';
+  const corte = texto.length > 6000 ? `${texto.slice(0, 6000)}\n[...]` : texto;
+  return [
+    `Nova fase da conversa "${chat.titulo || 'anterior'}". Se houver ficha deste caso na base de casos, leia com caso_ler antes de tudo e retome pelo próximo passo; não refaça o que já está concluído.`,
+    corte ? `\n## Fim da fase anterior\n${corte}` : '',
+    '\n## O que chegou de novo\n',
+  ].join('\n');
+}
+
+const mil = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1).replace('.', ',')} mi` : n >= 1000 ? `${Math.round(n / 1000)} mil` : String(n));
+const contexto = (u: NonNullable<Message['uso']>) => (u.entrada ?? 0) + (u.cacheLida ?? 0) + (u.cacheCriada ?? 0);
+
+/** Tokens de um turno: o contexto que o modelo leu (com o cache), o que escreveu e quantas ações fez. */
+function UsageLine({ uso }: { uso: NonNullable<Message['uso']> }) {
+  const ctx = contexto(uso);
+  const partes = [ctx ? `contexto ${mil(ctx)}` : '', uso.saida ? `saída ${mil(uso.saida)}` : '', uso.acoes ? `${uso.acoes} ${uso.acoes === 1 ? 'ação' : 'ações'}` : ''].filter(Boolean);
+  if (!partes.length) return null;
+  const cache = uso.cacheLida ? ` (${Math.round((uso.cacheLida / Math.max(1, ctx)) * 100)}% do contexto veio do cache)` : '';
+  return <p className="mt-1 pl-1 text-[11px] text-text-dim" title={`Tokens deste turno${cache}`}>{partes.join(' · ')}</p>;
+}
+
+/** Soma dos tokens da conversa (contexto lido e saída de todos os turnos). Aparece quando o CLI informou o uso. */
+function ConversationUsage({ messages }: { messages: Message[] }) {
+  const com = messages.filter((m) => m.uso);
+  if (!com.length) return null;
+  const lido = com.reduce((s, m) => s + contexto(m.uso!), 0);
+  const saida = com.reduce((s, m) => s + (m.uso!.saida ?? 0), 0);
+  const ultimo = contexto(com.at(-1)!.uso!);
   return (
-    <section aria-label="Aprovação de comando" className="mb-2 rounded-lg border border-warning/50 bg-surface px-3 py-2">
-      <h3 className="flex items-center gap-2 text-sm font-semibold text-warning">
-        <ShieldCheck className="size-4" /> Aprovar comando
-      </h3>
+    <span className="ml-2 shrink-0 rounded-full border border-border px-2 py-0.5 text-[11px] text-text-dim max-[1050px]:hidden"
+      title={`Nesta conversa: ${lido.toLocaleString('pt-BR')} tokens de contexto lidos e ${saida.toLocaleString('pt-BR')} de saída em ${com.length} turno(s). Último contexto: ${ultimo.toLocaleString('pt-BR')}. Conversa longa relê tudo a cada ação: use Nova fase.`}>
+      {mil(lido + saida)} tokens
+    </span>
+  );
+}
+
+const APROVACAO: Record<Exclude<NonNullable<PendingApproval['tipo']>, 'pergunta'>, { rotulo: string; titulo: string; icon: ReactNode }> = {
+  comando: { rotulo: 'Aprovação de comando', titulo: 'Aprovar comando', icon: <ShieldCheck className="size-4" /> },
+  download: { rotulo: 'Aprovação de download', titulo: 'Aprovar download', icon: <Download className="size-4" /> },
+  arquivo: { rotulo: 'Aprovação de gravação', titulo: 'Aprovar gravação', icon: <FilePen className="size-4" /> },
+  leitura: { rotulo: 'Aprovação de leitura', titulo: 'Aprovar leitura', icon: <FileSearch className="size-4" /> },
+  ferramenta: { rotulo: 'Aprovação de ferramenta', titulo: 'Aprovar ferramenta', icon: <Wrench className="size-4" /> },
+};
+
+function ApprovalCard({ pedido, busy, onAnswer }: { pedido: PendingApproval; busy: boolean; onAnswer: (approved: boolean) => void }) {
+  const tipo = APROVACAO[pedido.tipo && pedido.tipo !== 'pergunta' ? pedido.tipo : 'comando'];
+  return (
+    <section aria-label={tipo.rotulo} className="mb-2 rounded-lg border border-warning/50 bg-surface px-3 py-2">
+      <h3 className="flex items-center gap-2 text-sm font-semibold text-warning">{tipo.icon} {tipo.titulo}</h3>
       <pre className="selectable my-2 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-md bg-canvas p-2 text-xs text-text">{pedido.comando}</pre>
+      {pedido.tipo === 'arquivo' && (
+        <p className="mb-1 text-xs text-text-muted">O Claude Code só grava aqui com a sua aprovação: é uma pasta protegida (como <code className="font-mono">.claude/</code>) ou fica fora das pastas do turno.</p>
+      )}
+      {pedido.tipo === 'leitura' && (
+        <p className="mb-1 text-xs text-text-muted">
+          Fica fora das pastas do turno.{' '}
+          {pedido.detalhe
+            ? <>Aprovar libera a leitura de <code className="selectable break-all font-mono">{pedido.detalhe}</code> até o fim deste turno.</>
+            : 'Aprovar libera só esta leitura.'}
+        </p>
+      )}
+      {pedido.tipo === 'ferramenta' && (
+        <p className="mb-1 text-xs text-text-muted">O Claude Code pede confirmação para usar esta ferramenta{pedido.detalhe ? ` (${pedido.detalhe})` : ''}. Aprovar libera só esta vez.</p>
+      )}
       <p className="selectable break-all text-xs text-text-muted">{pedido.pasta}</p>
       <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-text-muted">O pedido expira em até 2 minutos.</p>
         <div className="flex gap-2">
           <button disabled={busy} onClick={() => onAnswer(false)} className="rounded-md border border-border-strong px-3 py-1 text-sm hover:bg-surface-hover disabled:opacity-50">Negar</button>
           <button disabled={busy} onClick={() => onAnswer(true)} className="rounded-md bg-white px-3 py-1 text-sm font-medium text-canvas disabled:opacity-50">Aprovar</button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/** Pergunta que o agente (ou uma skill) fez no meio do turno: cada pergunta com as opções e um campo para outra resposta. */
+function LiveQuestionCard({ pedido, busy, onAnswer }: { pedido: PendingApproval; busy: boolean; onAnswer: (respostas: Record<string, string> | null) => void }) {
+  const perguntas = pedido.perguntas ?? [];
+  const [escolhas, setEscolhas] = useState<Record<string, string[]>>({});
+  const [outras, setOutras] = useState<Record<string, string>>({});
+  const resposta = (q: string) => outras[q]?.trim() || (escolhas[q] ?? []).join(', ');
+  const completa = perguntas.length > 0 && perguntas.every((p) => resposta(p.question));
+  const toggle = (q: string, label: string, multi: boolean) => {
+    setOutras((o) => ({ ...o, [q]: '' }));
+    setEscolhas((e) => {
+      const atual = e[q] ?? [];
+      if (!multi) return { ...e, [q]: atual[0] === label ? [] : [label] };
+      return { ...e, [q]: atual.includes(label) ? atual.filter((l) => l !== label) : [...atual, label] };
+    });
+  };
+  const enviar = () => onAnswer(Object.fromEntries(perguntas.map((p) => [p.question, resposta(p.question)])));
+  return (
+    <section aria-label="Pergunta do agente" className="mb-2 rounded-lg border border-accent/50 bg-surface px-3 py-2.5">
+      <h3 className="flex items-center gap-2 text-sm font-semibold text-accent"><MessageCircleQuestion className="size-4" /> O agente perguntou</h3>
+      <div className="mt-2 space-y-3">
+        {perguntas.map((p) => {
+          const multi = !!p.multiSelect;
+          const marcadas = escolhas[p.question] ?? [];
+          return (
+            <fieldset key={p.question} disabled={busy} className="min-w-0">
+              <legend className="selectable flex flex-wrap items-center gap-2 text-sm font-medium text-text">
+                {p.header && <span className="rounded-full border border-border px-2 py-0.5 text-[11px] font-normal text-text-muted">{p.header}</span>}
+                <span className="whitespace-pre-wrap">{p.question}</span>
+              </legend>
+              {!!p.options.length && (
+                <div className="mt-2 flex flex-wrap gap-2" role={multi ? 'group' : 'radiogroup'}>
+                  {p.options.map((o) => {
+                    const on = marcadas.includes(o.label);
+                    return (
+                      <button key={o.label} type="button" role={multi ? 'checkbox' : 'radio'} aria-checked={on} title={o.description}
+                        onClick={() => toggle(p.question, o.label, multi)}
+                        className={cn('max-w-full rounded-md border px-2.5 py-1 text-left text-sm disabled:opacity-50',
+                          on ? 'border-accent bg-accent/15 text-text' : 'border-border-strong hover:bg-surface-hover')}>
+                        <span className="flex items-center gap-1.5">{on && <Check className="size-3.5 shrink-0 text-accent" />}{o.label}</span>
+                        {o.description && <span className="block text-xs text-text-muted">{o.description}</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              <input value={outras[p.question] ?? ''} placeholder={p.options.length ? 'Outra resposta' : 'Sua resposta'}
+                onChange={(e) => { const v = e.target.value; setOutras((o) => ({ ...o, [p.question]: v })); if (v) setEscolhas((x) => ({ ...x, [p.question]: [] })); }}
+                onKeyDown={(e) => { if (e.key === 'Enter' && completa && !busy) enviar(); }}
+                className="mt-2 w-full rounded-md border border-border-strong bg-canvas px-2 py-1 text-sm text-text placeholder:text-text-dim" />
+            </fieldset>
+          );
+        })}
+      </div>
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs text-text-muted">A resposta vai para o agente; não digite senhas nem tokens aqui. Sem resposta em 10 minutos, ele segue sem ela.</p>
+        <div className="flex gap-2">
+          <button disabled={busy} onClick={() => onAnswer(null)} className="rounded-md border border-border-strong px-3 py-1 text-sm hover:bg-surface-hover disabled:opacity-50">Dispensar</button>
+          <button disabled={busy || !completa} onClick={enviar} className="rounded-md bg-white px-3 py-1 text-sm font-medium text-canvas disabled:opacity-50">Responder</button>
         </div>
       </div>
     </section>
@@ -853,11 +1021,111 @@ const TOOL_VERB: Record<string, string> = {
   Task: 'Delegando', Agent: 'Delegando', TodoWrite: 'Planejando',
 };
 
+/** Nome da ferramenta na lista de ações: as do navegador sem o prefixo do servidor. */
+function toolLabel(name: string): string {
+  const nav = browserToolName(name);
+  return nav ? `Navegador · ${nav}` : name;
+}
+
+const LARGURA_NAVEGADOR = 'agentops:navegador-largura';
+
+/**
+ * Navegador ao lado da conversa: abre sozinho quando o agente desta conversa começa a usar o navegador
+ * (se "Mostrar a aba que o agente usa" estiver ligado), a não ser que a pessoa tenha fechado durante este turno.
+ */
+function useDockedBrowser(chatId: string, running: boolean) {
+  const estado = useBrowser();
+  const [open, setOpen] = useState(false);
+  const [width, setWidthState] = useState(() => Number(localStorage.getItem(LARGURA_NAVEGADOR)) || 560);
+  const fechadoNoTurno = useRef(false);
+  const seguir = useRef(true);
+  seguir.current = estado?.seguir ?? true;
+  useEffect(() => { if (running) fechadoNoTurno.current = false; }, [running]);
+  useEffect(() => window.agentops.onBrowserActivity((ev) => {
+    if (ev.chatId === chatId && seguir.current && !fechadoNoTurno.current) setOpen(true);
+  }), [chatId]);
+  const close = () => {
+    setOpen(false);
+    if (running) fechadoNoTurno.current = true;
+  };
+  const toggleRef = useRef<() => void>(() => {});
+  toggleRef.current = () => (open ? close() : setOpen(true));
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        toggleRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    // Com o foco na página, a tecla vem do processo principal.
+    const off = window.agentops.onBrowserToggleDock(() => toggleRef.current());
+    return () => { window.removeEventListener('keydown', onKey); off(); };
+  }, []);
+  return {
+    open,
+    usando: !!estado?.agentes.some((a) => a.chatId === chatId),
+    width,
+    setWidth: (w: number) => { setWidthState(w); localStorage.setItem(LARGURA_NAVEGADOR, String(Math.round(w))); },
+    close,
+    toggle: () => (open ? close() : setOpen(true)),
+  };
+}
+
+/** Quem responde nesta conversa não tem o navegador: o painel abre do mesmo jeito e diz como ligar. */
+function browserNotice(alvo: ChatTarget, nome: string, agent: Agent | undefined, workflow: Workflow | undefined, config: Config | null): string | undefined {
+  if (alvo.tipo === 'agente') return agent?.navegador ? undefined : `${nome} não usa o navegador: ligue em Configurar, seção Navegador.`;
+  if (alvo.tipo === 'workflow') {
+    const algum = workflow?.passos.some((p) => config?.agents.some((a) => a.nome === p.agente && a.navegador));
+    return algum ? undefined : 'Nenhum agente deste workflow usa o navegador: ligue no agente, seção Navegador.';
+  }
+  return 'Só agentes com o navegador ligado usam estas abas. Aqui você navega e acompanha.';
+}
+
+/** Painel do navegador com a borda esquerda de arrastar para mudar a largura. */
+function DockedBrowser({ chatId, width, onWidth, onClose, aviso }: { chatId: string; width: number; onWidth: (w: number) => void; onClose: () => void; aviso?: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [w, setW] = useState(width);
+  const limite = (x: number) => {
+    const total = box.current?.parentElement?.getBoundingClientRect().width ?? 1200;
+    return Math.max(340, Math.min(x, total - 380));
+  };
+  const arrastar = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const inicio = e.clientX;
+    const base = box.current?.getBoundingClientRect().width ?? w;
+    // A página é uma view nativa por cima da janela e engoliria o mouse: esta camada no body troca a página
+    // pela foto dela enquanto arrasta (o mesmo caminho dos menus) e segura o cursor.
+    const camada = document.createElement('div');
+    camada.style.cssText = 'position:fixed;inset:0;z-index:9999;cursor:col-resize';
+    document.body.appendChild(camada);
+    let atual = base;
+    const mover = (ev: PointerEvent) => { atual = limite(base + inicio - ev.clientX); setW(atual); };
+    const soltar = () => {
+      window.removeEventListener('pointermove', mover);
+      window.removeEventListener('pointerup', soltar);
+      camada.remove();
+      onWidth(atual);
+    };
+    window.addEventListener('pointermove', mover);
+    window.addEventListener('pointerup', soltar);
+  };
+  return (
+    <div ref={box} style={{ width: w }} className="relative flex max-w-[calc(100%-380px)] shrink-0 border-l border-border bg-frame/55">
+      <div role="separator" aria-orientation="vertical" aria-label="Largura do navegador" title="Arraste para mudar a largura"
+        onPointerDown={arrastar} onDoubleClick={() => { setW(560); onWidth(560); }}
+        className="absolute -left-1 top-0 z-10 h-full w-2 cursor-col-resize hover:bg-accent/30" />
+      <BrowserPane modo="painel" chatId={chatId} onClose={onClose} aviso={aviso} />
+    </div>
+  );
+}
+
 /** O que mostrar na linha de atividade: a tarefa em andamento, ou o verbo da última ação, ou o status. */
 function activityOf(live: Live): { text: string; detail?: string; resetKey: string } {
   const last = live.ferramentas.at(-1);
   const tarefa = live.tarefas?.find((t) => t.estado === 'andamento');
-  const text = live.status ?? (last ? (TOOL_VERB[last.name] ?? last.name) : 'Pensando…');
+  const nav = last && browserToolName(last.name);
+  const text = live.status ?? (last ? (nav ? BROWSER_VERB[nav] ?? `Navegador · ${nav}` : TOOL_VERB[last.name] ?? last.name) : 'Pensando…');
   return { text, detail: last && !live.status ? last.detail : undefined, resetKey: `${live.ferramentas.length}:${live.status ?? ''}:${tarefa?.texto ?? ''}` };
 }
 
@@ -921,7 +1189,7 @@ function Tools({ tools, live }: { tools: ToolUse[]; live?: boolean }) {
       <button onClick={() => setOpen(!open)} className="flex max-w-full items-center gap-2 text-sm text-text-secondary hover:text-text">
         {live ? <Loader2 className="size-3.5 shrink-0 animate-spin text-text-muted" /> : <Terminal className="size-3.5 shrink-0 text-text-muted" />}
         <span className="shrink-0 font-semibold">{tools.length} {tools.length === 1 ? 'ação' : 'ações'}</span>
-        {!open && last && <span className="truncate font-mono text-xs text-text-muted">{last.name}{last.detail ? ` ${last.detail}` : ''}</span>}
+        {!open && last && <span className="truncate font-mono text-xs text-text-muted">{toolLabel(last.name)}{last.detail ? ` ${last.detail}` : ''}</span>}
         <ChevronRight className={cn('size-3.5 shrink-0 text-text-muted transition-transform', open && 'rotate-90')} />
       </button>
       {open && (
@@ -931,7 +1199,7 @@ function Tools({ tools, live }: { tools: ToolUse[]; live?: boolean }) {
               {live && (i === tools.length - 1
                 ? <Loader2 className="mt-[3px] size-3 shrink-0 animate-spin text-text-muted" />
                 : <Check className="mt-[3px] size-3 shrink-0 text-success" />)}
-              <span className="shrink-0 text-accent-text">{t.name}</span>
+              <span className="shrink-0 text-accent-text">{toolLabel(t.name)}</span>
               {t.detail && <span className="selectable truncate text-text-muted" title={t.detail}>{t.detail}</span>}
             </li>
           ))}

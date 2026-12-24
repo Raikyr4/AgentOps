@@ -54,7 +54,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     print({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: {} } });
   } else if (msg.type === 'user') {
     assert.equal(msg.message.content, 'Confirme somente na interface');
-    print({ type: 'control_request', request_id: 'unexpected', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'echo inesperado' } } });
+    print({ type: 'control_request', request_id: 'unexpected', request: { subtype: 'can_use_tool', tool_name: 'Write', input: { file_path: join(process.env.CLAUDE_CONFIG_DIR, '.credentials.json'), content: 'x' } } });
   } else if (msg.type === 'control_response' && !unmatched) {
     assert.equal(msg.response.request_id, 'unexpected');
     assert.equal(msg.response.response.behavior, 'deny');

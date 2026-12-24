@@ -14,6 +14,7 @@ import { parseAgentLogs, saveAgent, saveWorkflow, type Agent, type Config } from
 import type { AgentLogs } from '../shared/logs.ts';
 import { samePath } from '../core/library.ts';
 import { BUG_TEAM, BUG_WORKFLOW } from '../core/logs/team.ts';
+import type { LogsToolDeps } from '../core/logs/agent-tools.ts';
 import type { Store } from '../core/db.ts';
 import type { Runner } from '../core/runner.ts';
 import {
@@ -467,9 +468,22 @@ export function logsModule(deps: {
       if (!configurado(cfg())) return undefined;
       return logs.hotspots(new Date(Date.now() - horas * 3600e3).toISOString().slice(0, 13), 400);
     },
+    /** O que as ferramentas de logs dos agentes usam: o logs.db, a configuração e a conexão com a senha do cofre. */
+    toolDeps(): LogsToolDeps {
+      return {
+        store: logs,
+        config: () => {
+          const c = cfg();
+          return configurado(c) ? c : undefined;
+        },
+        connection: (c) => connection(c, secrets.get(SEGREDO)),
+        clients: (horas) => clientsView(logs, cfg(), catalogo(), inventario(), clampHoras(horas)),
+      };
+    },
     /** Contexto dos logs para o agente com `logs:` no frontmatter. */
     agentContext(agent: Agent): string | undefined {
-      if (!agent.logs) return undefined;
+      // consulta: nada no começo; o agente usa as ferramentas de logs quando precisar.
+      if (!agent.logs || agent.logs.modo === 'consulta') return undefined;
       const c = cfg();
       if (!configurado(c)) return '# Logs de produção\nO Kibana ainda não foi cadastrado no AgentOps desta máquina. Avise isso e siga o pedido só com o código.';
       return agentBrief(logs, c, agent.logs);

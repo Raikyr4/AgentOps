@@ -82,11 +82,13 @@ const ENGINES: EngineName[] = ['claude', 'codex'];
  * Seletor de modelo: motores num trilho à esquerda, busca, modelos com versão e descrição,
  * e o esforço no rodapé (só os níveis que o modelo escolhido aceita).
  */
-export function ModelPicker({ motor, value, fallback, fallbackFrom = 'do agente', onChange, onMotorChange, disabled, align = 'end', variant = 'pill', className }: {
+export function ModelPicker({ motor, value, fallback, fallbackMotor, fallbackFrom = 'do agente', onChange, onMotorChange, disabled, align = 'end', variant = 'pill', className }: {
   motor: EngineName;
   value: ModelChoice;
   /** O que vale quando nada foi escolhido aqui (o modelo e o esforço do agente). */
   fallback?: ModelChoice;
+  /** Motor do fallback (padrão: o próprio). Em outro motor ele não vale, mas o Padrão desse motor continua mostrando de onde vem. */
+  fallbackMotor?: EngineName;
   fallbackFrom?: string;
   onChange: (v: ModelChoice) => void;
   /** Sem isto, o motor fica fixo (vem do agente). */
@@ -110,14 +112,16 @@ export function ModelPicker({ motor, value, fallback, fallbackFrom = 'do agente'
     }
   }, [open, motor]);
 
+  const fbMotor = fallbackMotor ?? motor;
+  const fb = fbMotor === motor ? fallback : undefined;
   const list = catalog[motor];
-  const effModel = value.modelo ?? fallback?.modelo;
-  const effEffort = value.esforco ?? fallback?.esforco;
+  const effModel = value.modelo ?? fb?.modelo;
+  const effEffort = value.esforco ?? fb?.esforco;
   const info = findModel(list, effModel);
   const label = effModel ? modelLabel(list, effModel) : modelLabel(list, undefined);
 
   const choose = (m: EngineName, modelo: string | undefined) => {
-    const next = m === motor ? findModel(catalog[m], modelo ?? fallback?.modelo) : findModel(catalog[m], modelo);
+    const next = m === motor ? findModel(catalog[m], modelo ?? fb?.modelo) : findModel(catalog[m], modelo);
     // Esforço que o novo modelo não aceita volta para o padrão.
     const esforco = value.esforco && next?.esforcos.includes(value.esforco) ? value.esforco : undefined;
     if (m !== motor) onMotorChange?.(m, { modelo, esforco: undefined });
@@ -140,7 +144,7 @@ export function ModelPicker({ motor, value, fallback, fallbackFrom = 'do agente'
         >
           <EngineIcon motor={motor} />
           <span className="truncate">{label}</span>
-          {!value.modelo && fallback?.modelo && <span className="shrink-0 text-text-dim">· {fallbackFrom}</span>}
+          {!value.modelo && fb?.modelo && <span className="shrink-0 text-text-dim">· {fallbackFrom}</span>}
           {effEffort && (
             variant === 'pill'
               ? <span className="shrink-0 font-normal text-text-muted">{effortLabel(effEffort)}</span>
@@ -194,10 +198,10 @@ export function ModelPicker({ motor, value, fallback, fallbackFrom = 'do agente'
             setQ={setQ}
             searchRef={search}
             selected={rail === motor ? value.modelo : '\u0000'}
-            fallback={rail === motor ? fallback : undefined}
+            fallback={rail === fbMotor ? fallback : undefined}
             fallbackFrom={fallbackFrom}
             onPick={(id) => choose(rail, id)}
-            effort={rail === motor ? { info, value: value.esforco, fallback: fallback?.esforco, onChange: (e) => onChange({ modelo: value.modelo, esforco: e }) } : undefined}
+            effort={rail === motor ? { info, value: value.esforco, fallback: fb?.esforco, onChange: (e) => onChange({ modelo: value.modelo, esforco: e }) } : undefined}
             onClose={() => setOpen(false)}
           />
         </P.Content>

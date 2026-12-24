@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import pkg from '../../package.json' with { type: 'json' };
 import { MESSAGE_BREAK } from '../shared/api.ts';
 import { codexApprovalRules, matchesApprovalCommand } from './approvals.ts';
-import { codexSubagents } from './codex.ts';
+import { codexMcpArgs, codexMcpTool, codexSubagents, mcpTokenEnvs } from './codex.ts';
 import type { CommandSpec, EngineEvent, ParseState, PlanStep, RunOptions } from './types.ts';
 
 type Send = (msg: object) => void;
@@ -62,8 +62,10 @@ export function codexTurn(opts: RunOptions) {
     }
   };
 
+  // Os servidores MCP do AgentOps vão como -c na raiz (valem para o app-server); os tokens, pelo ambiente.
   const command: CommandSpec = {
-    bin: opts.bin ?? 'codex', args: ['app-server'], env: opts.accountDir ? { CODEX_HOME: opts.accountDir } : {},
+    bin: opts.bin ?? 'codex', args: [...codexMcpArgs(opts.mcpServers), 'app-server'],
+    env: { ...mcpTokenEnvs(opts.mcpServers), ...(opts.accountDir ? { CODEX_HOME: opts.accountDir } : {}) },
   };
 
   return {
@@ -180,6 +182,10 @@ export function codexTurn(opts: RunOptions) {
       }
       if (msg.method === 'item/completed' && item?.type === 'fileChange') {
         return [{ type: 'tool', id: item.id, name: 'file_change', input: { changes: item.changes } }];
+      }
+      if (msg.method === 'item/started' && item?.type === 'mcpToolCall') {
+        const t = codexMcpTool(item);
+        return t ? [{ type: 'tool', id: item.id, ...t }] : [];
       }
       const id = msg.method === 'item/agentMessage/delta' ? msg.params.itemId : item?.id;
       const delta = msg.method === 'item/agentMessage/delta' ? msg.params.delta

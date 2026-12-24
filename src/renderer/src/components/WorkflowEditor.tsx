@@ -42,8 +42,9 @@ const RECEBE_LABEL: Record<Recebe, string> = { pedido: 'Pedido do chat', anterio
 const OP_LABEL: Record<Operator, string> = { '=': 'é', '!=': 'não é', '>': 'maior que', '>=': 'pelo menos', '<': 'menor que', '<=': 'no máximo' };
 
 /** Mesma forma que o core grava: o que está vazio ou no padrão não vai para o arquivo. */
-function plainStep({ agente, modelo, esforco, instrucao, recebe, respostas, se }: StepRow): WorkflowStep {
+function plainStep({ agente, motor, modelo, esforco, instrucao, recebe, respostas, se }: StepRow): WorkflowStep {
   const out: WorkflowStep = { agente };
+  if (motor) out.motor = motor;
   if (modelo?.trim()) out.modelo = modelo.trim();
   if (esforco?.trim()) out.esforco = esforco.trim();
   if (instrucao?.trim()) out.instrucao = instrucao.trim();
@@ -241,14 +242,17 @@ export function WorkflowEditor({ workflow, config, pastaInicial, onSaved, onDele
                         <MenuContent>
                           {agents.map((a) => (
                             <MenuItem key={a.nome} icon={<Avatar name={a.nome} size={22} />} hint={ENGINE_LABEL[a.motor]} checked={a.nome === p.agente}
-                              onSelect={() => setStep(i, { agente: a.nome, modelo: undefined, esforco: undefined })}>{a.titulo ?? a.nome}</MenuItem>
+                              onSelect={() => setStep(i, { agente: a.nome, motor: undefined, modelo: undefined, esforco: undefined })}>{a.titulo ?? a.nome}</MenuItem>
                           ))}
                         </MenuContent>
                       </MenuRoot>
                       {agent && (
-                        <ModelPicker motor={agent.motor} value={{ modelo: p.modelo, esforco: p.esforco }}
-                          fallback={{ modelo: agent.modelo, esforco: agent.esforco }} align="start"
-                          onChange={(v) => setStep(i, { modelo: v.modelo, esforco: v.esforco })} className="-ml-1 h-6 text-text-muted" />
+                        // O motor do passo pode ser outro que o do agente; o modelo do agente só vale no motor dele.
+                        <ModelPicker motor={p.motor ?? agent.motor} value={{ modelo: p.modelo, esforco: p.esforco }}
+                          fallback={{ modelo: agent.modelo, esforco: agent.esforco }} fallbackMotor={agent.motor} align="start"
+                          onChange={(v) => setStep(i, { modelo: v.modelo, esforco: v.esforco })}
+                          onMotorChange={(m, v) => setStep(i, { motor: m === agent.motor ? undefined : m, modelo: v.modelo, esforco: v.esforco })}
+                          className="-ml-1 h-6 text-text-muted" />
                       )}
                     </div>
                     <div className="flex items-center opacity-0 transition-opacity group-hover:opacity-100">

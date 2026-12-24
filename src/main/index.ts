@@ -10,6 +10,7 @@ import { AGENTOPS_DIR, folderName, folderRoot, locate, normalizeFolder, readLibr
 import { Store } from '../core/db.ts';
 import { cloneRepo, git, initRepo, isRepo, loadUpdates, remoteUrl, repoStatus } from '../core/git.ts';
 import { Runner } from '../core/runner.ts';
+import { prepareSkillBridge } from '../core/skill-bridge.ts';
 import type { ProposalTarget } from '../core/planner.ts';
 import { changesSince, fileDiff, snapshot } from '../core/changes.ts';
 import { findTarget, isRiskyFile, parseTarget, stageBytes, stageFile, type Staged } from '../core/stage.ts';
@@ -20,7 +21,14 @@ import { githubHandlers } from './github.ts';
 import { scheduleModule } from './schedules.ts';
 import { logsModule } from './logs.ts';
 import { iconsModule } from './icons.ts';
+import { browserModule } from './browser.ts';
+import { agentToolsModule } from '../core/agent-tools.ts';
+import { createSupportTeam, readSupportProfile, supportTeamPlan } from '../core/support-team.ts';
+import { cleanProfile } from '../shared/support-profile.ts';
+import { pythonStatus } from './python.ts';
+import { caseSummaries } from '../core/cases.ts';
 import { sessionHandlers } from './session.ts';
+import { hubModule } from './hub.ts';
 import type { Scheduler } from '../core/schedule.ts';
 import {
   accountStatus, addAccount, appHome, listModels, loadAccounts, createUsageGate, readUsage, removeAccount, renameAccount, resolveAccountDir, runTurn, setDefaultAccount, startLogin,
@@ -29,6 +37,7 @@ import type { LoginRun } from '../engine/login.ts';
 import { chooseAccount, LIMITE_TROCA } from '../engine/switch.ts';
 import { isPermissionLevel, type EngineEvent, type PermissionLevel } from '../engine/types.ts';
 import { DEFAULT_APPROVAL_COMMANDS, parseApprovalCommands } from '../engine/approvals.ts';
+import { parseReadFolders } from '../engine/host-permissions.ts';
 import { findOnPath, isWin, killTree, spawnable } from '../engine/platform.ts';
 import type { AccountInfo, AgentFolderInfo, AutoSwitchConfig, CliVersionInfo, ConfigRepo, UsageInfo, EngineName, ModelInfo, RunEvent } from '../shared/api.ts';
 
@@ -118,7 +127,7 @@ const outside = (files: string[], prefixo: string) => files.filter((f) => f !== 
 /** Onde ficam agentes, skills e workflows dentro da pasta (para contar só essas alterações). */
 function configDirs(dir: string): string[] {
   const root = folderRoot(dir);
-  return samePath(root, dir) ? ['agents', 'skills', 'workflows', 'plugins'] : [relative(dir, root).split(/[\\/]/).join('/')];
+  return samePath(root, dir) ? ['agents', 'skills', 'workflows', 'plugins', 'casos'] : [relative(dir, root).split(/[\\/]/).join('/')];
 }
 /** Arquivo de agente, skill ou workflow: a pasta cadastrada que o contém e o caminho relativo. */
 function located(arquivo: string): { pasta: string; root: string; rel: string } {
@@ -179,6 +188,8 @@ function chatCwd(chatId: string): string | undefined {
 let scheduler: Scheduler | undefined;
 let logsMod: ReturnType<typeof logsModule> | undefined;
 let sonarMod: ReturnType<typeof sonarModule> | undefined;
+let browserMod: ReturnType<typeof browserModule> | undefined;
+let toolsMod: ReturnType<typeof agentToolsModule> | undefined;
 
 function emit(ev: RunEvent): void {
   if (win && !win.isDestroyed()) win.webContents.send('run-event', ev);
@@ -193,12 +204,14 @@ const runFailed = new Set<string>();
 function trackForNotification(ev: RunEvent): void {
   if (ev.tipo === 'inicio' && !runStarted.has(ev.chatId)) runStarted.set(ev.chatId, Date.now());
   if (ev.tipo === 'mensagem' && ev.mensagem.papel === 'error') runFailed.add(ev.chatId);
-  const pergunta = ev.tipo === 'mensagem' ? ev.mensagem.pergunta?.pergunta : undefined;
-  const aprovar = ev.tipo === 'approval' && !!ev.pedido;
+  // Pergunta no fim do turno (bloco `pergunta`) ou no meio dele (cartão "O agente perguntou").
+  const pergunta = ev.tipo === 'mensagem' ? ev.mensagem.pergunta?.pergunta
+    : ev.tipo === 'approval' && ev.pedido?.tipo === 'pergunta' ? ev.pedido.perguntas?.[0]?.question ?? 'O agente fez uma pergunta.' : undefined;
+  const aprovar = ev.tipo === 'approval' && !!ev.pedido && ev.pedido.tipo !== 'pergunta';
   if (ev.tipo !== 'fim' && !pergunta && !aprovar) return;
   const inicio = runStarted.get(ev.chatId);
   const falhou = runFailed.has(ev.chatId);
-  if (!aprovar) {
+  if (ev.tipo !== 'approval') { // cartão no meio do turno: o aviso de "terminou" ainda vem no fim
     runStarted.delete(ev.chatId);
     runFailed.delete(ev.chatId);
   }
@@ -275,7 +288,16 @@ function usageFor(motor: EngineName, dir: string | undefined, atualizar: boolean
 // Teto de permissão dos agentes nesta máquina (nunca vai para o Git). Padrão: editar.
 const PERM_KEY = 'permissaoMaxima';
 const APPROVAL_COMMANDS_KEY = 'comandosComAprovacao';
+// Pastas que os agentes leem sem o cartão Aprovar leitura (Contas > Leitura liberada; só desta máquina).
+const READ_FOLDERS_KEY = 'leituraLiberada';
+/** Modelos das ferramentas da equipe (scripts e guias), copiados para a pasta de agentes pelo assistente do time de suporte. */
+const SUPPORT_TOOLS_PATH = join(import.meta.dirname, '../../resources/support-tools');
+
 const approvalCommands = () => store.getSetting<string[]>(APPROVAL_COMMANDS_KEY) ?? [...DEFAULT_APPROVAL_COMMANDS];
+const readFolders = (): string[] => {
+  const v = store.getSetting<unknown>(READ_FOLDERS_KEY);
+  try { return parseReadFolders(Array.isArray(v) ? v : []); } catch { return []; }
+};
 const permissionCeiling = (): PermissionLevel => {
   const v = store.getSetting<string>(PERM_KEY);
   return isPermissionLevel(v) ? v : 'editar';
@@ -551,6 +573,8 @@ const handlers: Record<string, Handler> = {
   running: () => runner.runningChats(),
   pendingApproval: (chatId: string) => runner.pendingApproval(chatId) ?? null,
   answerApproval: (chatId: string, id: string, approved: boolean) => runner.answerApproval(chatId, id, approved === true),
+  answerQuestion: (chatId: string, id: string, respostas: Record<string, string> | null) => runner.answerQuestion(chatId, id, respostas && typeof respostas === 'object' ? respostas : null),
+  nativeSkills: () => runner.nativeSkills(),
   liveState: (chatId: string) => runner.liveState(chatId) ?? null,
   queue: (chatId: string) => runner.queue(chatId),
   unqueue: (chatId: string, id: string) => runner.unqueue(chatId, id),
@@ -665,6 +689,14 @@ const handlers: Record<string, Handler> = {
     store.setSetting(APPROVAL_COMMANDS_KEY, commands);
     return commands;
   },
+  readFolders: () => readFolders(),
+  setReadFolders: (value: unknown) => {
+    const pastas = parseReadFolders(value);
+    const faltando = pastas.filter((p) => { try { return !statSync(p).isDirectory(); } catch { return true; } });
+    if (faltando.length) throw new Error(`Pasta não encontrada neste computador: ${faltando.join(', ')}`);
+    store.setSetting(READ_FOLDERS_KEY, pastas);
+    return pastas;
+  },
   setPermissionCeiling: (nivel: string) => {
     if (!isPermissionLevel(nivel)) throw new Error('Nível de permissão inválido.');
     store.setSetting(PERM_KEY, nivel);
@@ -766,6 +798,7 @@ function createWindow(): void {
   win.once('ready-to-show', () => win?.show());
   win.on('closed', () => {
     win = null;
+    browserMod?.windowClosed();
     runner.denyApprovals();
   });
   win.webContents.on('render-process-gone', () => runner.denyApprovals());
@@ -777,7 +810,19 @@ function createWindow(): void {
   else void win.loadFile(join(import.meta.dirname, '../renderer/index.html'));
 }
 
+// Uma instância só por perfil: abrir de novo (atalho, barra de tarefas, notificação) traz a janela que já
+// está aberta, em vez de subir uma segunda cópia com a própria janela, agenda e coleta.
+const primeiraInstancia = app.requestSingleInstanceLock();
+if (!primeiraInstancia) app.quit();
+app.on('second-instance', () => {
+  if (!win || win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+});
+
 app.whenReady().then(() => {
+  if (!primeiraInstancia) return;
   // No Windows, as notificações saem com o nome do app (o mesmo appId do instalador).
   if (isWin) app.setAppUserModelId('dev.agentops.app');
   store = new Store(join(app.getPath('userData'), DB_FILE));
@@ -805,8 +850,15 @@ app.whenReady().then(() => {
     accountDir: turnAccount,
     permissionCeiling,
     approvalCommands,
+    readFolders,
     agentContext: (agent, cwd) => [logsMod?.agentContext(agent), sonarMod?.agentContext(agent, cwd)].filter(Boolean).join('\n\n') || undefined,
+    browserAccess: (req) => {
+      if (!browserMod) throw new Error('o navegador ainda não abriu.');
+      return browserMod.access(req);
+    },
+    toolsAccess: (req) => toolsMod?.access(req),
     canApprove: () => !!win && !win.isDestroyed() && !win.webContents.isDestroyed() && !win.webContents.isCrashed(),
+    skillBridge: prepareSkillBridge,
     changes: {
       snapshot: (cwd) => snapshot(git, cwd),
       since: (cwd, antes) => changesSince(git, cwd, antes),
@@ -843,8 +895,33 @@ app.whenReady().then(() => {
     notify: () => sendToUi('sonar-changed', null),
     progress: (estado) => sendToUi('sonar-progress', estado),
   });
+  browserMod = browserModule({ store, window: () => win, send: sendToUi });
+  toolsMod = agentToolsModule({ version: app.getVersion(), logs: () => logsMod?.toolDeps() });
+  const sessao = sessionHandlers({ store });
+  // Hub de agentes: servidor à parte (npm run hub), cadastrado na tela; o app só chama e instala nas pastas.
+  const hubMod = hubModule({ store, secrets, config: () => allConfig(), login: () => sessao.session().login, writableFolder, version: app.getVersion(), dev: !app.isPackaged });
   registerIpc({
-    ...sessionHandlers({ store }),
+    ...browserMod.handlers,
+    /** Perfil da equipe gravado na pasta (skill perfil-da-equipe), para o assistente começar dele. */
+    supportProfile: (pasta: string) => readSupportProfile(folderRoot(knownFolder(String(pasta ?? '')))) ?? null,
+    /** O que "Montar o time de suporte" faria na pasta, sem gravar nada (caminhos relativos à pasta). */
+    supportTeamPlan: (motor: 'claude' | 'codex', pasta: string, perfil: unknown) => {
+      const dir = knownFolder(String(pasta ?? ''));
+      const root = folderRoot(dir);
+      return supportTeamPlan(root, { motor: motor === 'codex' ? 'codex' : 'claude', perfil: cleanProfile(perfil), ferramentasDir: SUPPORT_TOOLS_PATH },
+        (rel) => relative(dir, join(root, rel)).split(/[\\/]/).join('/'));
+    },
+    /** Grava o time de suporte na pasta: cria o que falta, regrava o perfil e substitui só o pedido (sem commit). */
+    createSupportTeam: (motor: 'claude' | 'codex', pasta: string, perfil?: unknown, substituir?: unknown) => {
+      const dir = writableFolder(String(pasta ?? ''));
+      const lista = Array.isArray(substituir) ? substituir.filter((s): s is string => typeof s === 'string') : [];
+      return createSupportTeam(folderRoot(dir), { motor: motor === 'codex' ? 'codex' : 'claude', perfil: cleanProfile(perfil), substituir: lista, ferramentasDir: SUPPORT_TOOLS_PATH });
+    },
+    /** Python 3 na máquina (as ferramentas da equipe rodam scripts .py). */
+    pythonStatus: () => pythonStatus(),
+    listCases: (pasta: string, consulta?: string) => caseSummaries(folderRoot(knownFolder(String(pasta ?? ''))), typeof consulta === 'string' ? consulta : undefined),
+    ...sessao,
+    ...hubMod.handlers,
     ...githubHandlers({ store, secrets, capture }),
     ...agenda.handlers,
     ...logsMod.handlers,
@@ -869,6 +946,8 @@ app.on('before-quit', () => {
   logsMod?.stop();
   sonarMod?.stop();
   runner?.cancelAll();
+  browserMod?.stop();
+  toolsMod?.stop();
 });
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();

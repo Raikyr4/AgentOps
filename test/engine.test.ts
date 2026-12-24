@@ -99,10 +99,14 @@ test('claude: monta o comando com sessão, modelo, instruções e conta', async 
   assert.equal(r.cwd, workDir);
   assert.equal(r.claudeConfigDir, '/contas/claude-2');
   const a: string[] = r.args;
-  assert.equal(a[a.indexOf('-p') + 1], 'continua');
+  // No nível Editar o pedido vai como mensagem JSON pela entrada padrão, depois da troca inicial (aprovação de gravações).
+  assert.equal(r.stdin, 'continua');
+  assert.ok(!a.includes('continua'));
+  assert.equal(a[a.indexOf('--permission-prompt-tool') + 1], 'stdio');
   assert.equal(a[a.indexOf('--resume') + 1], 'sess-claude-1');
   assert.equal(a[a.indexOf('--model') + 1], 'opus');
-  assert.equal(a[a.indexOf('--append-system-prompt') + 1], 'Você é o agente backend.');
+  // No Editar a nota do nível vem antes das instruções do agente.
+  assert.match(a[a.indexOf('--append-system-prompt') + 1]!, /^Permissão desta máquina: Editar arquivos\..*\n\nVocê é o agente backend\.$/s);
   assert.equal(a[a.indexOf('--output-format') + 1], 'stream-json');
 });
 
@@ -170,7 +174,7 @@ test('contas: padrão, conta escolhida, sem config e conta inexistente', () => {
 test('prompt e instruções longos não vão na linha de comando (limite do Windows)', async () => {
   const { getAdapter } = await import('../src/engine/run.ts');
   const longo = 'x'.repeat(20_000);
-  const c = getAdapter('claude').buildCommand({ engine: 'claude', prompt: longo, cwd: '.', instructions: longo });
+  const c = getAdapter('claude').buildCommand({ engine: 'claude', prompt: longo, cwd: '.', instructions: longo, permission: 'total' });
   assert.equal(c.stdin, longo);
   assert.ok(!c.args.includes(longo));
   assert.equal(c.args[c.args.indexOf('-p') + 1], '--output-format');
@@ -182,8 +186,15 @@ test('prompt e instruções longos não vão na linha de comando (limite do Wind
   assert.equal(x.args.at(-1), '-');
   assert.equal(x.stdin, `Seja breve.\n\n---\n\n${longo}`);
 
-  const curto = getAdapter('claude').buildCommand({ engine: 'claude', prompt: 'oi', cwd: '.' });
+  const curto = getAdapter('claude').buildCommand({ engine: 'claude', prompt: 'oi', cwd: '.', permission: 'total' });
   assert.equal(curto.stdin, undefined);
+  assert.equal(curto.args[curto.args.indexOf('-p') + 1], 'oi');
+
+  // Editar e Comandos: o pedido nunca vai na linha de comando; o runTurn manda como JSON depois da troca inicial.
+  const host = getAdapter('claude').buildCommand({ engine: 'claude', prompt: longo, cwd: '.' });
+  assert.equal(host.stdin, undefined);
+  assert.ok(!host.args.includes(longo));
+  assert.equal(host.args[host.args.indexOf('--input-format') + 1], 'stream-json');
 });
 
 test('runTurn entrega o prompt longo pela entrada padrão', async () => {

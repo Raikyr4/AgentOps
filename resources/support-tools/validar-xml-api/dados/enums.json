@@ -1,0 +1,11 @@
+{
+ "SituacaoDoPedido": {
+  "fonte": "servico de exemplo",
+  "proxy": false,
+  "valores": {
+   "ABERTO": 0,
+   "FATURADO": 1,
+   "CANCELADO": 2
+  }
+ }
+}

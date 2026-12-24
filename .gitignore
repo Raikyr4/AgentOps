@@ -10,3 +10,10 @@ agentops-config/
 
 # Dump temporário dos tipos do protocolo do Codex
 .agentops-protocolo-tmp/
+
+# Cache do Python (scripts das ferramentas do time de suporte)
+__pycache__/
+*.pyc
+
+# Configuração e worktrees locais do Claude Code
+.claude/

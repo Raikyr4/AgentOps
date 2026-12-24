@@ -1,6 +1,6 @@
 {
   "name": "agentops",
-  "version": "0.14.0",
+  "version": "0.20.0",
   "private": true,
   "type": "module",
   "description": "App desktop para times trabalharem com agentes de IA versionados no Git.",
@@ -24,6 +24,7 @@
     "test": "node --test test/*.test.ts",
     "try": "node scripts/try-engine.ts",
     "accounts": "node scripts/accounts.ts",
+    "hub": "node scripts/hub.ts",
     "dist": "electron-vite build && electron-builder",
     "dist:dir": "electron-vite build && electron-builder --dir",
     "release": "electron-vite build && electron-builder --win --publish always"

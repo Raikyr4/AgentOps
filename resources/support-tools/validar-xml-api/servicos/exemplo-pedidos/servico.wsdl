@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Servico ficticio: mostra o formato que preparar_servico.py espera (WSDL num arquivo so, como o ?singleWsdl do WCF). -->
+<wsdl:definitions name="ServicoDePedidos" targetNamespace="urn:exemplo:api:v1"
+  xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
+  xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:api="urn:exemplo:api:v1" xmlns:dto="urn:exemplo:dto:v1">
+  <wsdl:types>
+    <xsd:schema targetNamespace="urn:exemplo:dto:v1" elementFormDefault="qualified">
+      <xsd:complexType name="Autenticacao">
+        <xsd:sequence>
+          <xsd:element minOccurs="0" name="Token" nillable="true" type="xsd:string"/>
+          <xsd:element minOccurs="0" name="Usuario" nillable="true" type="xsd:string"/>
+        </xsd:sequence>
+      </xsd:complexType>
+      <xsd:element name="Autenticacao" nillable="true" type="dto:Autenticacao"/>
+      <xsd:complexType name="Pedido">
+        <xsd:sequence>
+          <xsd:element minOccurs="0" name="Numero" type="xsd:int"/>
+          <xsd:element minOccurs="0" name="Situacao" nillable="true" type="xsd:int"/>
+          <xsd:element minOccurs="0" name="DataDoPedido" type="xsd:dateTime"/>
+          <xsd:element minOccurs="0" name="DataDeEntrega" nillable="true" type="xsd:dateTime"/>
+          <xsd:element minOccurs="0" name="Cliente" nillable="true" type="dto:Cliente"/>
+          <xsd:element minOccurs="0" name="Itens" nillable="true" type="dto:ArrayOfItemDoPedido"/>
+          <xsd:element minOccurs="0" name="PossuiDesconto" nillable="true" type="xsd:boolean"/>
+          <xsd:element minOccurs="0" name="ValorDoDesconto" nillable="true" type="xsd:decimal"/>
+          <xsd:element minOccurs="0" name="Observacao" nillable="true" type="xsd:string"/>
+        </xsd:sequence>
+      </xsd:complexType>
+      <xsd:complexType name="Cliente">
+        <xsd:sequence>
+          <xsd:element minOccurs="0" name="Nome" nillable="true" type="xsd:string"/>
+          <xsd:element minOccurs="0" name="CpfCnpj" nillable="true" type="xsd:string"/>
+          <xsd:element minOccurs="0" name="Email" nillable="true" type="xsd:string"/>
+        </xsd:sequence>
+      </xsd:complexType>
+      <xsd:complexType name="ArrayOfItemDoPedido">
+        <xsd:sequence>
+          <xsd:element minOccurs="0" maxOccurs="unbounded" name="ItemDoPedido" nillable="true" type="dto:ItemDoPedido"/>
+        </xsd:sequence>
+      </xsd:complexType>
+      <xsd:complexType name="ItemDoPedido">
+        <xsd:sequence>
+          <xsd:element minOccurs="0" name="CodigoDoProduto" type="xsd:int"/>
+          <xsd:element minOccurs="0" name="Quantidade" type="xsd:decimal"/>
+          <xsd:element minOccurs="0" name="ValorUnitario" type="xsd:decimal"/>
+        </xsd:sequence>
+      </xsd:complexType>
+      <xsd:complexType name="RetornoDeOperacao">
+        <xsd:sequence>
+          <xsd:element minOccurs="0" name="Sucesso" type="xsd:boolean"/>
+          <xsd:element minOccurs="0" name="Mensagem" nillable="true" type="xsd:string"/>
+        </xsd:sequence>
+      </xsd:complexType>
+    </xsd:schema>
+    <xsd:schema targetNamespace="urn:exemplo:api:v1" elementFormDefault="qualified">
+      <xsd:element name="Salvar">
+        <xsd:complexType>
+          <xsd:sequence>
+            <xsd:element minOccurs="0" name="pedido" nillable="true" type="dto:Pedido"/>
+          </xsd:sequence>
+        </xsd:complexType>
+      </xsd:element>
+      <xsd:element name="SalvarResponse">
+        <xsd:complexType>
+          <xsd:sequence>
+            <xsd:element minOccurs="0" name="SalvarResult" nillable="true" type="dto:RetornoDeOperacao"/>
+          </xsd:sequence>
+        </xsd:complexType>
+      </xsd:element>
+    </xsd:schema>
+  </wsdl:types>
+  <wsdl:message name="SalvarEntrada"><wsdl:part name="parameters" element="api:Salvar"/></wsdl:message>
+  <wsdl:message name="SalvarSaida"><wsdl:part name="parameters" element="api:SalvarResponse"/></wsdl:message>
+  <wsdl:message name="Cabecalhos"><wsdl:part name="Autenticacao" element="dto:Autenticacao"/></wsdl:message>
+  <wsdl:portType name="IServicoDePedidos">
+    <wsdl:operation name="Salvar">
+      <wsdl:input message="api:SalvarEntrada"/>
+      <wsdl:output message="api:SalvarSaida"/>
+    </wsdl:operation>
+  </wsdl:portType>
+  <wsdl:binding name="Soap" type="api:IServicoDePedidos">
+    <soap:binding transport="http://schemas.xmlsoap.org/soap/http"/>
+    <wsdl:operation name="Salvar">
+      <soap:operation soapAction="urn:exemplo:api:v1/ServicoDePedidos/Salvar" style="document"/>
+      <wsdl:input>
+        <soap:header message="api:Cabecalhos" part="Autenticacao" use="literal"/>
+        <soap:body use="literal"/>
+      </wsdl:input>
+      <wsdl:output><soap:body use="literal"/></wsdl:output>
+    </wsdl:operation>
+  </wsdl:binding>
+  <wsdl:service name="ServicoDePedidos">
+    <wsdl:port name="Soap" binding="api:Soap"><soap:address location="https://hml.exemplo.com/v1/ServicoDePedidos"/></wsdl:port>
+  </wsdl:service>
+</wsdl:definitions>

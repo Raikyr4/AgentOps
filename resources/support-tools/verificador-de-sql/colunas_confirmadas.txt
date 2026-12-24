@@ -1,0 +1,4 @@
+# Tabelas e colunas que EXISTEM no banco real mas não aparecem nos scripts do repositório.
+# Lido pelo verificar_sql.py (não gera aviso para estes nomes). Uma por linha: NOME  # evidência (tabela, chamado, data).
+# Sem nome de cliente na evidência.
+# Só inclua com evidência: resultado devolvido pelo DBA ou script executado com sucesso. Nunca por suposição.

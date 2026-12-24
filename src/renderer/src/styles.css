@@ -144,6 +144,10 @@ button:disabled, [aria-disabled='true'], [data-disabled] { cursor: default; }
 @keyframes fade-up { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 .fade-up { animation: fade-up 0.18s ease-out; }
 
+/* Navegador: faixa de carregamento embaixo da barra de endereço */
+@keyframes browser-progress { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+.browser-progress::after { content: ''; position: absolute; inset: 0; width: 40%; border-radius: inherit; background: var(--accent-text); animation: browser-progress 1.1s ease-in-out infinite; }
+
 /* Radix: menus e diálogos */
 @keyframes pop-in { from { opacity: 0; transform: scale(0.97); } to { opacity: 1; transform: none; } }
 .pop { animation: pop-in 0.12s ease-out; transform-origin: var(--radix-dropdown-menu-content-transform-origin, var(--radix-popover-content-transform-origin, center)); }

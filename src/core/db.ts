@@ -11,6 +11,8 @@ import type { Question } from './question.ts';
 import type { Proposal } from './planner.ts';
 import type { Agent, Workflow } from './config.ts';
 import type { Vars } from './workflow.ts';
+import type { AgentBrowser } from '../shared/browser.ts';
+import type { AgentLogs } from '../shared/logs.ts';
 
 export interface Project {
   id: string;
@@ -94,7 +96,32 @@ export interface Message {
   evento?: 'pulado' | 'refazer' | 'conta' | 'encerrado';
   /** Arquivos que o agente mexeu neste turno (pasta do projeto no Git). */
   arquivos?: FileChange[];
+  /** Tokens do turno, como o CLI informou (contexto = entrada + cache lida + cache criada). */
+  uso?: MessageUsage;
   criadoEm: number;
+}
+
+export interface MessageUsage {
+  entrada?: number;
+  saida?: number;
+  cacheLida?: number;
+  cacheCriada?: number;
+  /** Ações (ferramentas) do agente principal no turno. */
+  acoes?: number;
+}
+
+/** O que o agente leva para o turno além das instruções e do navegador. */
+export interface AgentExtras {
+  /** Ferramentas de logs, com o escopo de ambientes do agente. */
+  logs?: Pick<AgentLogs, 'ambientes'>;
+  /** Raiz da pasta de agentes onde fica a base de casos. */
+  casos?: string;
+  /** Teto de ações do agente principal no turno. */
+  limite?: number;
+  /** Pastas das skills do agente (e a pasta de skills da pasta dele), liberadas no CLI. */
+  pastas?: string[];
+  /** Claude in Chrome (`chrome: sim`). */
+  chrome?: true;
 }
 
 /** Mensagem encontrada na busca: o chat e um trecho em volta do termo. */
@@ -123,9 +150,13 @@ export interface Pause {
   esforco?: string;
   instrucoes?: string;
   permissao: PermissionLevel;
+  /** Navegador embutido do agente que perguntou: a resposta retoma com o mesmo acesso. */
+  navegador?: AgentBrowser;
+  /** Ferramentas do AgentOps e teto de ações do agente que perguntou. */
+  extras?: AgentExtras;
   workflow?: {
     definicao: Workflow;
-    agentes: Pick<Agent, 'nome' | 'motor' | 'modelo' | 'esforco' | 'instrucoes'>[];
+    agentes: (Pick<Agent, 'nome' | 'motor' | 'modelo' | 'esforco' | 'instrucoes'> & { navegador?: AgentBrowser; extras?: AgentExtras })[];
     passo: number;
     vars: Vars;
     anterior?: { agente: string; saida: string };

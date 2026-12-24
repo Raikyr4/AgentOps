@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import type { AppUpdateInfo, LoginProgressEvent, AgentOpsApi, RunEvent, SonarState } from '../shared/api.ts';
+import type { AppUpdateInfo, BrowserActivity, BrowserState, LoginProgressEvent, AgentOpsApi, RunEvent, SonarState } from '../shared/api.ts';
 
 const call = (canal: string) => (...args: unknown[]) => ipcRenderer.invoke(canal, ...args);
 
@@ -10,7 +10,7 @@ const METODOS = [
   'projects', 'projectBranch', 'addProject', 'renameProject', 'deleteProject',
   'chats', 'agentChats', 'createChat', 'createAgentChat', 'updateChat', 'deleteChat', 'messages', 'searchMessages', 'fileDiff', 'send', 'rerun', 'cancel', 'running', 'liveState', 'queue', 'unqueue', 'steerNow',
   'pause', 'discardPause', 'confirmProposal',
-  'pendingApproval', 'answerApproval', 'approvalCommands', 'setApprovalCommands',
+  'pendingApproval', 'answerApproval', 'answerQuestion', 'nativeSkills', 'approvalCommands', 'setApprovalCommands', 'readFolders', 'setReadFolders',
   'accounts', 'accountStatus', 'addAccount', 'removeAccount', 'renameAccount', 'setDefaultAccount', 'loginAccount', 'loginSubmit', 'loginCancel', 'logoutAccount',
   'cliVersions', 'updateCli', 'engines', 'models', 'usage', 'autoSwitch', 'setAutoSwitch', 'permissionCeiling', 'setPermissionCeiling',
   'pickAttachments', 'stageAttachments', 'stageAttachmentData', 'openTarget', 'resolveTarget',
@@ -24,6 +24,11 @@ const METODOS = [
   'sonarConfig', 'saveSonarConfig', 'testSonar', 'sonarRemoteProjects', 'syncSonar', 'stopSyncSonar', 'sonarOverview', 'sonarProject',
   'sonarBriefPreview', 'investigateSonar', 'sonarIssueUrl',
   'iconPrefs', 'setErrorIcon', 'setClientIcon',
+  'browserState', 'browserLayout', 'browserCover', 'browserNewTab', 'browserCloseTab', 'browserSelectTab', 'browserNavigate', 'browserGo', 'browserFocus',
+  'browserSetFollow', 'browserAddFavorite', 'browserRemoveFavorite', 'browserRevoke', 'browserOpenExternal', 'browserDevTools', 'browserClearData',
+  'browserSetRules', 'createSupportTeam', 'supportTeamPlan', 'supportProfile', 'listCases', 'pythonStatus',
+  'hubStatus', 'hubSaveServer', 'hubForgetServer', 'hubProducts', 'hubCreateProduct', 'hubHighlights', 'hubItems', 'hubItem', 'hubFiles',
+  'hubComments', 'hubComment', 'hubDeleteComment', 'hubRate', 'hubUnpublish', 'hubPublishPreview', 'hubPublish', 'hubInstallPlan', 'hubInstall', 'hubInstalled',
 ] as const;
 
 const api = Object.fromEntries(METODOS.map((m) => [m, call(m)])) as unknown as AgentOpsApi;
@@ -93,6 +98,30 @@ api.onOpenLogs = (fn) => {
   const h = () => fn();
   ipcRenderer.on('open-logs', h);
   return () => ipcRenderer.removeListener('open-logs', h);
+};
+
+api.onBrowserState = (fn) => {
+  const h = (_e: unknown, estado: BrowserState) => fn(estado);
+  ipcRenderer.on('browser-state', h);
+  return () => ipcRenderer.removeListener('browser-state', h);
+};
+
+api.onBrowserActivity = (fn) => {
+  const h = (_e: unknown, ev: BrowserActivity) => fn(ev);
+  ipcRenderer.on('browser-activity', h);
+  return () => ipcRenderer.removeListener('browser-activity', h);
+};
+
+api.onBrowserFocusAddress = (fn) => {
+  const h = () => fn();
+  ipcRenderer.on('browser-focus-address', h);
+  return () => ipcRenderer.removeListener('browser-focus-address', h);
+};
+
+api.onBrowserToggleDock = (fn) => {
+  const h = () => fn();
+  ipcRenderer.on('browser-toggle-dock', h);
+  return () => ipcRenderer.removeListener('browser-toggle-dock', h);
 };
 
 contextBridge.exposeInMainWorld('agentops', api);

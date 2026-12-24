@@ -33,7 +33,7 @@ export function plannerInstructions(config: Config, repo?: string | string[]): s
     '{"tipo":"existente","workflow":"nome-do-workflow","resumo":"Pedido completo para executar"}',
     '```',
     'Para um workflow novo, use tipo "novo" e workflow {"nome":"novo-workflow","descricao":"O que ele faz","passos":[{"agente":"agente-do-catalogo","instrucao":"Tarefa deste passo","recebe":["pedido","anterior"]}]}.',
-    'Os passos são executados em ordem. Use recebe com pedido, anterior ou respostas, conforme o contexto necessário. Campos opcionais de um passo incluem modelo, esforco, respostas e se, no formato dos workflows da equipe.',
+    'Os passos são executados em ordem. Use recebe com pedido, anterior ou respostas, conforme o contexto necessário. Campos opcionais de um passo incluem motor (claude ou codex, quando o passo deve usar outro motor que o do agente), modelo, esforco, respostas e se, no formato dos workflows da equipe.',
     'O app gravará e executará após confirmação. Não grave arquivos nem execute o workflow.',
     `Agentes: ${JSON.stringify(agentes)}`,
     `Workflows: ${JSON.stringify(workflows)}`,

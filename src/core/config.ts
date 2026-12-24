@@ -3,7 +3,7 @@
 //   <repo>/agents/<nome>.md          frontmatter (nome, titulo?, motor, modelo, skills) + instruções
 //   <repo>/skills/**/SKILL.md        frontmatter opcional (name/description) + conteúdo
 //   <repo>/plugins/*/skills/**/SKILL.md  idem, no layout de plugin do Claude Code (skills/<área>/<nome>)
-//   <repo>/workflows/<nome>.yaml     nome, descricao? + passos [{ agente, se?, modelo?, esforco?, instrucao?, recebe?, respostas? }]
+//   <repo>/workflows/<nome>.yaml     nome, descricao? + passos [{ agente, se?, motor?, modelo?, esforco?, instrucao?, recebe?, respostas? }]
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
@@ -16,6 +16,7 @@ import type { EngineName } from '../engine/types.ts';
 import type { AgentLogs } from '../shared/logs.ts';
 import type { AgentSonar, SonarSeverity, SonarType } from '../shared/sonar.ts';
 import { SONAR_SEVERITIES, SONAR_TYPES } from '../shared/sonar.ts';
+import { agentBrowserYaml, parseAgentBrowser, type AgentBrowser } from '../shared/browser.ts';
 
 /** Onde o item mora quando a configuração junta várias pastas (`readLibraries`). */
 export interface Origin {
@@ -43,10 +44,35 @@ export interface Agent extends Origin {
   logs?: AgentLogs;
   /** Apontamentos do SonarQube que entram nas instruções. */
   sonar?: AgentSonar;
+  /** Navegador embutido do AgentOps (sites liberados). */
+  navegador?: AgentBrowser;
+  /** Base de casos da pasta do agente (`casos/`): buscar, ler e gravar fichas. */
+  casos?: boolean;
+  /** Claude in Chrome: a extensão do Chrome desta máquina, com os logins de lá (só no motor Claude). */
+  chrome?: boolean;
+  /** Teto do turno (ações do agente principal). Passou, o AgentOps para o turno. */
+  limite?: AgentLimit;
   instrucoes: string;
   /** Caminho relativo ao repositório. */
   arquivo: string;
 }
+
+/** `limite: 40` ou `limite: { acoes: 40 }`: quantas ações (ferramentas) o agente principal faz num turno. */
+export interface AgentLimit {
+  acoes?: number;
+}
+
+export const LIMITE_ACOES_MIN = 5;
+export const LIMITE_ACOES_MAX = 1000;
+
+export function parseAgentLimit(v: unknown): AgentLimit | undefined {
+  const o = v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : { acoes: v };
+  const n = Number(o.acoes);
+  if (!Number.isFinite(n) || n < 1) return undefined;
+  return { acoes: Math.min(Math.max(Math.round(n), LIMITE_ACOES_MIN), LIMITE_ACOES_MAX) };
+}
+
+const parseYes = (v: unknown) => v === true || (typeof v === 'string' && /^(sim|true|yes|on)$/i.test(v.trim()));
 
 export interface Skill extends Origin {
   nome: string;
@@ -66,6 +92,8 @@ export interface Skill extends Origin {
 
 export interface WorkflowStep {
   agente: string;
+  /** Motor só deste passo; sem valor, o do agente (o modelo e o esforço do agente valem só no motor dele). */
+  motor?: EngineName;
   modelo?: string;
   esforco?: string;
   /** Instrução própria do passo (texto normal). Vazio: só o que ele recebe. */
@@ -142,6 +170,10 @@ export function parseAgent(text: string, arquivo: string): Agent {
     skills: list(data.skills),
     ...(parseAgentLogs(data.logs) ? { logs: parseAgentLogs(data.logs) } : {}),
     ...(parseAgentSonar(data.sonar) ? { sonar: parseAgentSonar(data.sonar) } : {}),
+    ...(parseAgentBrowser(data.navegador) ? { navegador: parseAgentBrowser(data.navegador) } : {}),
+    ...(parseYes(data.casos) ? { casos: true } : {}),
+    ...(parseYes(data.chrome) ? { chrome: true } : {}),
+    ...(parseAgentLimit(data.limite) ? { limite: parseAgentLimit(data.limite) } : {}),
     instrucoes: body.trim(),
     arquivo,
   };
@@ -154,7 +186,7 @@ export function parseAgent(text: string, arquivo: string): Agent {
 export function parseAgentLogs(v: unknown): AgentLogs | undefined {
   const o = v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : { modo: v };
   const modo = str(o.modo)?.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  if (modo !== 'erros' && modo !== 'prevencao') return undefined;
+  if (modo !== 'erros' && modo !== 'prevencao' && modo !== 'consulta') return undefined;
   const num = (x: unknown, max: number) => {
     const n = Number(x);
     return Number.isFinite(n) && n >= 1 ? Math.min(Math.round(n), max) : undefined;
@@ -207,6 +239,12 @@ export function serializeAgent(a: AgentInput): string {
       sonar.severidade ? `severidade: ${sonar.severidade}` : '', sonar.max ? `max: ${sonar.max}` : ''].filter(Boolean);
     lines.push(extra.length ? `sonar: { ${extra.join(', ')} }` : 'sonar: sim');
   }
+  const navegador = a.navegador ? parseAgentBrowser(a.navegador) : undefined;
+  if (navegador) lines.push(agentBrowserYaml(navegador));
+  if (a.casos) lines.push('casos: sim');
+  if (a.chrome) lines.push('chrome: sim');
+  const limite = a.limite ? parseAgentLimit(a.limite) : undefined;
+  if (limite?.acoes) lines.push(`limite: { acoes: ${limite.acoes} }`);
   lines.push('---', '');
   return lines.join('\n') + a.instrucoes.trim() + '\n';
 }
@@ -246,7 +284,7 @@ export function skillRoots(root: string): { dir: string; plugin?: string }[] {
 
 /** Pastas versionadas que o AgentOps lê e grava (para o "Enviar"). */
 export function configPaths(root: string): string[] {
-  return ['agents', 'workflows', ...skillRoots(root).map((r) => toRel(root, r.dir))].filter((p) => existsSync(join(root, p)));
+  return ['agents', 'workflows', 'casos', ...skillRoots(root).map((r) => toRel(root, r.dir))].filter((p) => existsSync(join(root, p)));
 }
 
 function toRel(root: string, abs: string): string {
@@ -307,8 +345,10 @@ export function parseWorkflow(text: string, arquivo: string): Workflow {
       instrucao = conv.instrucao;
       recebe ??= conv.recebe;
     }
+    const motor = str(r.motor);
+    if (motor && !ENGINES.includes(motor as EngineName)) throw new Error(`passo ${i + 1}: motor "${motor}" inválido (use claude ou codex)`);
     return cleanStep({
-      agente, modelo: str(r.modelo), esforco: str(r.esforco), instrucao, recebe,
+      agente, motor: motor as EngineName | undefined, modelo: str(r.modelo), esforco: str(r.esforco), instrucao, recebe,
       respostas: r.respostas === undefined ? undefined : at(() => parseFields(r.respostas)) as AnswerField[],
       se: at(() => {
         try { return parseCondition(r.se); } catch (err) { throw new Error(`condição inválida, ${(err as Error).message}`); }
@@ -326,6 +366,7 @@ export function serializeWorkflow(w: Pick<Workflow, 'nome' | 'passos'> & { descr
     // Passo simples continua curto no YAML; os campos ficam numa ordem fixa e legível.
     const o: Record<string, unknown> = { agente: c.agente };
     if (c.se) o.se = conditionToYaml(c.se);
+    if (c.motor) o.motor = c.motor;
     if (c.modelo) o.modelo = c.modelo;
     if (c.esforco) o.esforco = c.esforco;
     // Termina em quebra de linha para o YAML usar o bloco "|" (texto legível no Git).
@@ -345,6 +386,7 @@ const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.
 /** Passo sem campos vazios: só o que foi escolhido vai para o YAML. `recebe` igual ao padrão some. */
 export function cleanStep(p: WorkflowStep): WorkflowStep {
   const out: WorkflowStep = { agente: p.agente };
+  if (p.motor) out.motor = p.motor;
   if (p.modelo?.trim()) out.modelo = p.modelo.trim();
   if (p.esforco?.trim()) out.esforco = p.esforco.trim();
   if (p.instrucao?.trim()) out.instrucao = p.instrucao.trim();
@@ -478,6 +520,10 @@ export interface AgentInput {
   skills: string[];
   logs?: AgentLogs;
   sonar?: AgentSonar;
+  navegador?: AgentBrowser;
+  casos?: boolean;
+  chrome?: boolean;
+  limite?: AgentLimit;
   instrucoes: string;
 }
 
@@ -597,7 +643,7 @@ function diffBy<T extends { nome: string }>(a: T[], b: T[], key: (x: T) => strin
 /** O que mudou entre duas leituras do repositório. */
 export function diffConfig(a: Config, b: Config): ConfigChanges {
   return {
-    agents: diffBy(a.agents, b.agents, (x) => JSON.stringify([x.titulo, x.motor, x.modelo, x.esforco, x.rosto, x.cor, x.humor, x.skills, x.logs, x.instrucoes])),
+    agents: diffBy(a.agents, b.agents, (x) => JSON.stringify([x.titulo, x.motor, x.modelo, x.esforco, x.rosto, x.cor, x.humor, x.skills, x.logs, x.sonar, x.navegador, x.casos, x.chrome, x.limite, x.instrucoes])),
     skills: diffBy(a.skills, b.skills, (x) => JSON.stringify([x.descricao, x.conteudo, x.apoio])),
     workflows: diffBy(a.workflows, b.workflows, (x) => JSON.stringify([x.descricao, x.passos])),
   };

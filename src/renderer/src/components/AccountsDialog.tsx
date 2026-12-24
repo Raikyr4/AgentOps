@@ -159,6 +159,7 @@ export function AccountsDialog({ open, onOpenChange, sessionLogin, onSignOut }: 
         <GithubSection />
         <PermissionSection />
         <ApprovalSection />
+        <ReadFoldersSection />
         <AutoSwitchSection />
       </div>
     </Dialog>
@@ -235,6 +236,62 @@ function ApprovalSection() {
       {error && <p role="alert" className="px-1 text-xs text-danger-text">{error}</p>}
       <button onClick={() => void save()} disabled={saving || saved === undefined || draft === saved}
         className="ml-auto block rounded-md border border-border-strong px-3 py-1.5 text-sm hover:bg-surface-hover disabled:opacity-50">Salvar prefixos</button>
+    </Section>
+  );
+}
+
+/**
+ * Pastas que os agentes leem sem o cartão Aprovar leitura (Editar e Comandos), inclusive nos agendamentos,
+ * em que ninguém aprova. Só desta máquina; os arquivos de login e de credenciais continuam bloqueados.
+ */
+function ReadFoldersSection() {
+  const [saved, setSaved] = useState<string>();
+  const [draft, setDraft] = useState('');
+  const [error, setError] = useState<string>();
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    void window.agentops.readFolders().then((pastas) => {
+      const text = pastas.join('\n');
+      setSaved(text);
+      setDraft(text);
+    }).catch((err) => setError(errMsg(err)));
+  }, []);
+
+  const save = async () => {
+    setSaving(true);
+    setError(undefined);
+    try {
+      const pastas = await window.agentops.setReadFolders(draft.split('\n').map((line) => line.trim()).filter(Boolean));
+      const text = pastas.join('\n');
+      setSaved(text);
+      setDraft(text);
+    } catch (err) {
+      setError(errMsg(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+  const add = async () => {
+    const pasta = await window.agentops.pickFolder('Pasta que os agentes podem ler sem pedir');
+    if (pasta) setDraft((d) => (d.trim() ? `${d.trimEnd()}\n${pasta}` : pasta));
+  };
+
+  return (
+    <Section title="Leitura liberada">
+      <p className="px-1 text-xs text-text-muted">
+        Nos níveis Editar e Comandos, os agentes leem estas pastas sem o cartão Aprovar leitura, inclusive nos agendamentos.
+        Use para a configuração que uma skill lê fora do projeto (como ~/.claude/minha-skill). Arquivos de login e de credenciais continuam bloqueados. Vale nesta máquina.
+      </p>
+      <textarea aria-label="Pastas que os agentes leem sem pedir" rows={3} value={draft}
+        placeholder="Uma pasta por linha (caminho completo)" disabled={saved === undefined || saving} onChange={(e) => setDraft(e.target.value)}
+        className="w-full rounded-md border border-border-strong bg-canvas px-3 py-2 font-mono text-sm text-text" />
+      {error && <p role="alert" className="px-1 text-xs text-danger-text">{error}</p>}
+      <div className="flex justify-end gap-2">
+        <button onClick={() => void add()} disabled={saving || saved === undefined}
+          className="rounded-md border border-border-strong px-3 py-1.5 text-sm hover:bg-surface-hover disabled:opacity-50">Escolher pasta…</button>
+        <button onClick={() => void save()} disabled={saving || saved === undefined || draft === saved}
+          className="rounded-md border border-border-strong px-3 py-1.5 text-sm hover:bg-surface-hover disabled:opacity-50">Salvar pastas</button>
+      </div>
     </Section>
   );
 }

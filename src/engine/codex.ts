@@ -1,7 +1,7 @@
 // Adaptador do Codex (`codex exec --json`).
 
 import { MESSAGE_BREAK } from '../shared/api.ts';
-import { MAX_ARG_CHARS, type EngineAdapter, type EngineEvent, type PermissionLevel, type RunOptions, type SubagentActivity } from './types.ts';
+import { MAX_ARG_CHARS, mcpName, mcpTokenEnv, type EngineAdapter, type EngineEvent, type McpServerSpec, type PermissionLevel, type RunOptions, type SubagentActivity } from './types.ts';
 
 function agentStatus(value: unknown): SubagentActivity['status'] {
   switch (value) {
@@ -46,6 +46,40 @@ export function codexPermissionArgs(level: PermissionLevel, resume: boolean): st
   return resume ? ['-c', `sandbox_mode="${mode}"`] : ['--sandbox', mode];
 }
 
+/**
+ * Servidores MCP do AgentOps como `-c mcp_servers.<nome>.*` (TOML). O token não vai aqui: o Codex lê da
+ * variável de ambiente indicada em `bearer_token_env_var`.
+ */
+export function codexMcpArgs(servers: McpServerSpec[] = []): string[] {
+  return servers.flatMap((s) => {
+    const base = `mcp_servers.${mcpName(s.name)}`;
+    return [
+      '-c', `${base}.url=${JSON.stringify(s.url)}`,
+      '-c', `${base}.bearer_token_env_var=${JSON.stringify(mcpTokenEnv(s.name))}`,
+      // Abrir uma página e esperar carregar passa dos 60 s padrão em sites lentos.
+      '-c', `${base}.tool_timeout_sec=120`,
+    ];
+  });
+}
+
+/** Variáveis de ambiente com os tokens dos servidores MCP do AgentOps. */
+/**
+ * Chamada de ferramenta MCP do Codex (`mcp_tool_call` no exec, `mcpToolCall` no app-server) com o mesmo nome
+ * que o Claude usa (`mcp__<servidor>__<ferramenta>`), para a interface tratar as duas igual.
+ */
+export function codexMcpTool(item: Record<string, any>): { name: string; input: unknown } | undefined {
+  if (typeof item.server !== 'string' || typeof item.tool !== 'string') return undefined;
+  let input: unknown = item.arguments;
+  if (typeof input === 'string') {
+    try { input = JSON.parse(input); } catch { input = undefined; }
+  }
+  return { name: `mcp__${mcpName(item.server)}__${item.tool}`, input };
+}
+
+export function mcpTokenEnvs(servers: McpServerSpec[] = []): Record<string, string> {
+  return Object.fromEntries(servers.map((s) => [mcpTokenEnv(s.name), s.token]));
+}
+
 export const codexAdapter: EngineAdapter = {
   name: 'codex',
 
@@ -60,13 +94,14 @@ export const codexAdapter: EngineAdapter = {
     if (opts.sessionId) args.push('resume', opts.sessionId);
     args.push('--json', '--skip-git-repo-check');
     args.push(...codexPermissionArgs(opts.permission ?? 'editar', !!opts.sessionId));
+    args.push(...codexMcpArgs(opts.mcpServers));
     if (opts.model) args.push('-m', opts.model);
     if (opts.effort) args.push('-c', `model_reasoning_effort="${opts.effort.replace(/[^\w-]/g, '')}"`);
     // Prompt longo vai pela entrada padrão ("-" faz o `codex exec` ler o stdin).
     const longPrompt = prompt.length > MAX_ARG_CHARS;
     args.push(longPrompt ? '-' : prompt);
 
-    const env: Record<string, string> = {};
+    const env: Record<string, string> = mcpTokenEnvs(opts.mcpServers);
     if (opts.accountDir) env.CODEX_HOME = opts.accountDir;
 
     return { bin: opts.bin ?? 'codex', args, env, ...(longPrompt ? { stdin: prompt } : {}) };
@@ -104,6 +139,9 @@ export const codexAdapter: EngineAdapter = {
         events.push({ type: 'tool', name: 'command', input: { command: item.command } });
       } else if (item?.type === 'file_change') {
         events.push({ type: 'tool', name: 'file_change', input: { changes: item.changes } });
+      } else if (item?.type === 'mcp_tool_call') {
+        const t = codexMcpTool(item);
+        if (t) events.push({ type: 'tool', ...t });
       }
       return events;
     }
@@ -115,7 +153,12 @@ export const codexAdapter: EngineAdapter = {
         type: 'done',
         sessionId: state.sessionId,
         text: state.text,
-        usage: usage && { inputTokens: usage.input_tokens, outputTokens: usage.output_tokens },
+        // No Codex a entrada já inclui a parte em cache.
+        usage: usage && {
+          inputTokens: typeof usage.cached_input_tokens === 'number' && typeof usage.input_tokens === 'number' ? Math.max(0, usage.input_tokens - usage.cached_input_tokens) : usage.input_tokens,
+          outputTokens: usage.output_tokens,
+          ...(typeof usage.cached_input_tokens === 'number' ? { cacheReadTokens: usage.cached_input_tokens } : {}),
+        },
       });
       return events;
     }

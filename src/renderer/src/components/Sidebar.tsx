@@ -1,6 +1,6 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
-import { Activity, ArrowDownToLine, Bot, CalendarClock, CircleArrowUp, CircleCheck, CircleDashed, CircleHelp, CircleX, FlaskConical, FolderOpen, FolderPlus, Folders, Gauge, GitBranch, GitCompareArrows, KeyRound, Loader2, MoreHorizontal, Plus, RefreshCw, Search, Server, Settings2, Sparkles, Trash2, TriangleAlert, Upload, Users, Workflow as WorkflowIcon, X } from 'lucide-react';
-import type { Agent, AgentFolderInfo, AppUpdateInfo, Chat, ClientEnvironment, ClientsView, Config, LogsHomeData, MessageHit, Project, RepoStatus, Schedule, ScheduleRun, SonarOverview, SonarProjectSummary } from '../../../shared/api';
+import { Activity, ArrowDownToLine, Bot, CalendarClock, CircleArrowUp, CircleCheck, CircleDashed, CircleHelp, CircleX, FlaskConical, FolderOpen, FolderPlus, Folders, Gauge, GitBranch, Globe, ExternalLink, Star, GitCompareArrows, KeyRound, Loader2, MoreHorizontal, Plus, RefreshCw, Search, Server, Settings2, Sparkles, Store, Trash2, TriangleAlert, Upload, Users, Workflow as WorkflowIcon, X } from 'lucide-react';
+import type { Agent, AgentFolderInfo, AppUpdateInfo, BrowserTab, Chat, ClientEnvironment, ClientsView, Config, LogsHomeData, MessageHit, Project, RepoStatus, Schedule, ScheduleRun, SonarOverview, SonarProjectSummary } from '../../../shared/api';
 import { describeRule } from '../../../shared/schedule-rule';
 import { cn } from '@/lib/utils';
 import { Avatar, Tag } from './ui/avatar';
@@ -14,8 +14,12 @@ import { samePath } from '@/lib/folders';
 import { RunIcon, when } from './ScheduleForm';
 import { ago, DETECTOR_AVATAR, DetectorIcon, shortType, whereLabel } from './logs/common';
 import { ErrorIcon } from './icons/IconPicker';
+import { useBrowser } from '@/lib/browser';
+import { hostOf, isBlank } from '../../../shared/browser';
+import { tabTitle } from './browser/BrowserPane';
+import { HubList } from './hub/HubList';
 
-export type Tab = 'projetos' | 'agentes' | 'skills' | 'workflows' | 'agenda' | 'logs' | 'ambientes' | 'qualidade';
+export type Tab = 'projetos' | 'agentes' | 'skills' | 'workflows' | 'agenda' | 'logs' | 'ambientes' | 'qualidade' | 'navegador';
 
 export interface Selection {
   tab: Tab;
@@ -43,6 +47,8 @@ export interface Selection {
   ambienteErros?: string;
   /** Qualidade: 'config' (SonarQube) ou a chave do projeto no Sonar. */
   sonarKey?: string;
+  /** Subaba Hub das abas Agentes e Skills: 'inicio', 'meus', 'p:<produto>' ou 'a:<id>'. Sem valor: as pastas. */
+  hubKey?: string;
 }
 
 export function chatSelection({ chatId, projetoId, alvo }: Pick<MessageHit, 'chatId' | 'projetoId' | 'alvo'>): Selection {
@@ -58,6 +64,8 @@ interface Props {
   folderActions: FolderActions;
   /** Adicionar uma pasta à lista (escolher no disco ou clonar). */
   onAddFolder: () => void;
+  /** Criar numa pasta o time pronto de análise de chamados (skills, agentes e workflows). */
+  onSupportTeam?: () => void;
   config: Config | null;
   configError?: string;
   projects: Project[];
@@ -82,11 +90,17 @@ interface Props {
   onDeleteChat: (c: Chat) => void;
   onRemoveProject: (p: Project) => void;
   onDeleteAgent: (a: Agent) => void;
+  /** Abrir a conversa de um agente que está usando o navegador. */
+  onOpenChat: (chatId: string) => void;
+  /** Hub do time: publicar (agente ou skill, já escolhido se vier), servidor e nova pasta de produto. */
+  onHubPublish: (tipo: 'agente' | 'skill', arquivo?: string) => void;
+  onHubNewProduct: () => void;
+  onHubServer: () => void;
 }
 
 const isMac = navigator.userAgent.includes('Mac');
 
-const PANEL_TITLE: Record<Tab, string> = { projetos: 'Projetos', agentes: 'Agentes', skills: 'Skills', workflows: 'Workflows', agenda: 'Agenda', logs: 'Logs', ambientes: 'Ambientes', qualidade: 'Qualidade' };
+const PANEL_TITLE: Record<Tab, string> = { projetos: 'Projetos', agentes: 'Agentes', skills: 'Skills', workflows: 'Workflows', agenda: 'Agenda', logs: 'Logs', ambientes: 'Ambientes', qualidade: 'Qualidade', navegador: 'Navegador' };
 
 /**
  * Moldura do app: trilho de ícones sobre o fundo escuro e, ao lado, um
@@ -107,6 +121,7 @@ export function Sidebar({ children, ...p }: Props & { children: ReactNode }) {
 
 function Rail(p: Props) {
   const { sel, onSelect } = p;
+  const navegador = useBrowser();
   const switchTab = (tab: Tab) => {
     if (tab === sel.tab) {
       if (p.helpOpen) p.onHelp();
@@ -115,7 +130,7 @@ function Rail(p: Props) {
     onSelect({ tab });
   };
   // O foco do app vem primeiro (agentes, workflows, agenda); as conversas por projeto vêm depois.
-  const items: { id: Tab; icon: ReactNode; count?: number }[] = [
+  const items: { id: Tab; icon: ReactNode; count?: number; dot?: boolean }[] = [
     { id: 'agentes', icon: <Bot />, count: p.config?.agents.length },
     { id: 'skills', icon: <Sparkles />, count: p.config?.skills.length },
     { id: 'workflows', icon: <WorkflowIcon />, count: p.config?.workflows.length },
@@ -124,13 +139,15 @@ function Rail(p: Props) {
     { id: 'logs', icon: <Activity />, count: p.logs?.achados.filter((a) => a.status === 'novo').length },
     { id: 'ambientes', icon: <Server />, count: p.clientes?.ambientes.length },
     { id: 'qualidade', icon: <Gauge />, count: p.sonar?.projetos.length },
+    { id: 'navegador', icon: <Globe />, count: navegador?.abas.length, dot: !!navegador?.agentes.length },
   ];
   return (
     <nav className={cn('flex w-[52px] shrink-0 flex-col items-center gap-1.5 pb-2', isMac ? 'pt-[42px]' : 'pt-0')}>
       {!isMac && <div className="drag -mb-1.5 flex h-[42px] w-full shrink-0 items-center justify-center pb-1"><AgentOpsMark size={20} /></div>}
       {items.map((it) => (
-        <RailButton key={it.id} title={PANEL_TITLE[it.id]} active={!p.helpOpen && sel.tab === it.id} onClick={() => switchTab(it.id)}>
+        <RailButton key={it.id} title={it.dot ? `${PANEL_TITLE[it.id]} · um agente está usando` : PANEL_TITLE[it.id]} active={!p.helpOpen && sel.tab === it.id} onClick={() => switchTab(it.id)}>
           {it.icon}
+          {it.dot && <span aria-hidden className="pulse absolute right-1.5 top-1.5 size-2 rounded-full bg-accent-text ring-2 ring-frame" />}
         </RailButton>
       ))}
       <div className="mt-auto flex flex-col items-center gap-1.5">
@@ -164,6 +181,11 @@ function ListPanel(p: Props) {
   const [query, setQuery] = useState('');
   const [groupBy, setGroupBy] = useGroupBy();
   const q = query.trim().toLowerCase();
+  // Voltar à subaba Hub reabre onde a pessoa estava (um lugar para Agentes, outro para Skills).
+  const [ultimoHub, setUltimoHub] = useState<Partial<Record<'agentes' | 'skills', string>>>({});
+  useEffect(() => {
+    if ((sel.tab === 'agentes' || sel.tab === 'skills') && sel.hubKey) setUltimoHub((m) => ({ ...m, [sel.tab]: sel.hubKey }));
+  }, [sel.tab, sel.hubKey]);
   // Envio e "Carregar" só na conversa, quando a pasta do projeto tem agentes (.agentops/) e é um repositório Git.
   const projeto = sel.tab === 'projetos' ? p.projects.find((x) => x.id === sel.projectId) : undefined;
   const pastaDoProjeto = projeto ? p.folders.find((f) => samePath(f.pasta, projeto.pasta)) : undefined;
@@ -177,13 +199,17 @@ function ListPanel(p: Props) {
     onNewSession: p.onNewSession, onUpdate: p.onUpdateChat, onDelete: p.onDeleteChat, onRemoveProject: p.onRemoveProject,
   };
 
+  const noHub = (sel.tab === 'agentes' || sel.tab === 'skills') && !!sel.hubKey;
+  const hubTipo = sel.tab === 'skills' ? 'skill' : 'agente';
   const onPlus = () => {
     if (sel.tab === 'projetos') p.onNewSession(sel.projectId);
+    else if (noHub) p.onHubPublish(hubTipo);
     else if (sel.tab === 'agentes') onSelect({ tab: 'agentes', agentFile: 'novo' });
     else if (sel.tab === 'skills') onSelect({ tab: 'skills', skillFile: 'novo' });
     else if (sel.tab === 'agenda') onSelect({ tab: 'agenda', scheduleId: 'novo' });
     else if (sel.tab === 'logs' || sel.tab === 'ambientes') onSelect({ tab: 'logs', logKey: 'config' });
     else if (sel.tab === 'qualidade') onSelect({ tab: 'qualidade', sonarKey: 'config' });
+    else if (sel.tab === 'navegador') void window.agentops.browserNewTab();
     else onSelect({ tab: 'workflows', workflowFile: 'novo' });
   };
 
@@ -214,12 +240,18 @@ function ListPanel(p: Props) {
         {sel.tab === 'projetos' && <GroupMenu value={groupBy} onChange={setGroupBy} />}
         <button
           onClick={onPlus}
-          title={sel.tab === 'projetos' ? 'Nova sessão (Ctrl+N)' : sel.tab === 'agentes' ? 'Novo agente' : sel.tab === 'skills' ? 'Nova skill' : sel.tab === 'agenda' ? 'Novo agendamento' : sel.tab === 'logs' || sel.tab === 'ambientes' ? 'Configurar Kibana' : sel.tab === 'qualidade' ? 'Configurar SonarQube' : 'Novo workflow'}
+          title={sel.tab === 'projetos' ? 'Nova sessão (Ctrl+N)' : noHub ? 'Publicar no hub' : sel.tab === 'agentes' ? 'Novo agente' : sel.tab === 'skills' ? 'Nova skill' : sel.tab === 'agenda' ? 'Novo agendamento' : sel.tab === 'logs' || sel.tab === 'ambientes' ? 'Configurar Kibana' : sel.tab === 'qualidade' ? 'Configurar SonarQube' : sel.tab === 'navegador' ? 'Nova aba (Ctrl+T)' : 'Novo workflow'}
           className="flex size-8 shrink-0 items-center justify-center rounded-full bg-light text-light-fg transition-colors hover:bg-white"
         >
-          {sel.tab === 'logs' || sel.tab === 'ambientes' || sel.tab === 'qualidade' ? <Settings2 className="size-[17px]" /> : <Plus className="size-[18px]" strokeWidth={2.2} />}
+          {sel.tab === 'logs' || sel.tab === 'ambientes' || sel.tab === 'qualidade' ? <Settings2 className="size-[17px]" /> : noHub ? <Upload className="size-[16px]" strokeWidth={2.2} /> : <Plus className="size-[18px]" strokeWidth={2.2} />}
         </button>
       </div>
+      {(sel.tab === 'agentes' || sel.tab === 'skills') && (
+        <HubSubtabs hub={noHub} onSelect={(hub) => {
+          const tab = sel.tab as 'agentes' | 'skills';
+          onSelect(hub ? { tab, hubKey: ultimoHub[tab] || 'inicio' } : { tab });
+        }} />
+      )}
 
       {/* Lista */}
       <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-3 pt-2">
@@ -227,11 +259,13 @@ function ListPanel(p: Props) {
           <SessionList {...sessionProps} onOpen={(c) => onSelect(chatSelection({ ...c, chatId: c.id }))} />
         )}
 
-        {(sel.tab === 'agentes' || sel.tab === 'skills' || sel.tab === 'workflows') && !p.folders.length && (
+        {noHub && <HubList tipo={hubTipo} sel={sel} onSelect={onSelect} match={match} onNewProduct={p.onHubNewProduct} onServer={p.onHubServer} />}
+
+        {((sel.tab === 'agentes' || sel.tab === 'skills') && !noHub || sel.tab === 'workflows') && !p.folders.length && (
           <NoFolders onAdd={p.onAddFolder} onNew={() => onPlus()} what={sel.tab} />
         )}
 
-        {sel.tab === 'agentes' && (
+        {sel.tab === 'agentes' && !noHub && (
           <>
             <ConfigNotice error={p.configError} config={p.config} />
             <FolderGroups {...grupo} empty="Nenhum agente" items={p.config?.agents.filter((a) => match(a.nome, a.titulo, a.instrucoes)) ?? []} row={(a) => (
@@ -244,6 +278,7 @@ function ListPanel(p: Props) {
                 tag={ENGINE_LABEL[a.motor]}
                 menu={<>
                   <MenuItem icon={<Settings2 />} onSelect={() => onSelect({ tab: 'agentes', agentName: a.nome, agentPasta: a.origem, agentFile: a.arquivo })}>Configurar</MenuItem>
+                  <MenuItem icon={<Upload />} onSelect={() => p.onHubPublish('agente', a.arquivo)}>Publicar no hub</MenuItem>
                   <MenuSeparator />
                   <MenuItem icon={<Trash2 />} danger onSelect={() => p.onDeleteAgent(a)}>Apagar agente</MenuItem>
                 </>}
@@ -253,7 +288,7 @@ function ListPanel(p: Props) {
           </>
         )}
 
-        {sel.tab === 'skills' && (
+        {sel.tab === 'skills' && !noHub && (
           <>
             <ConfigNotice error={p.configError} config={p.config} />
             <FolderGroups {...grupo} empty="Nenhuma skill" items={p.config?.skills.filter((k) => match(k.nome, k.descricao, k.grupo)) ?? []} row={(k) => (
@@ -264,6 +299,7 @@ function ListPanel(p: Props) {
                 avatar={<SkillAvatar />}
                 title={k.nome}
                 tag={k.grupo ?? k.plugin}
+                menu={<MenuItem icon={<Upload />} onSelect={() => p.onHubPublish('skill', k.arquivo)}>Publicar no hub</MenuItem>}
                 preview={k.descricao || k.conteudo.split('\n').find((l) => l.trim())?.replace(/^#+\s*/, '') || 'Sem conteúdo'}
               />
             )} />
@@ -286,10 +322,18 @@ function ListPanel(p: Props) {
             )} />
           </>
         )}
-        {(sel.tab === 'agentes' || sel.tab === 'skills' || sel.tab === 'workflows') && p.folders.length > 0 && !q && (
-          <button onClick={p.onAddFolder} className="mt-1 flex h-7 w-full items-center gap-1.5 rounded-md pl-2 text-xs text-text-dim hover:text-text">
-            <FolderPlus className="size-3.5" /> Adicionar pasta
-          </button>
+        {((sel.tab === 'agentes' || sel.tab === 'skills') && !noHub || sel.tab === 'workflows') && p.folders.length > 0 && !q && (
+          <>
+            <button onClick={p.onAddFolder} className="mt-1 flex h-7 w-full items-center gap-1.5 rounded-md pl-2 text-xs text-text-dim hover:text-text">
+              <FolderPlus className="size-3.5" /> Adicionar pasta
+            </button>
+            {p.onSupportTeam && sel.tab !== 'skills' && (
+              <button onClick={p.onSupportTeam} title="Skills, agentes e workflows prontos para analisar chamados (Zendesk, logs, código e SQL)"
+                className="flex h-7 w-full items-center gap-1.5 rounded-md pl-2 text-xs text-text-dim hover:text-text">
+                <Users className="size-3.5" /> Montar o time de suporte
+              </button>
+            )}
+          </>
         )}
         {sel.tab === 'agenda' && (
           <>
@@ -315,6 +359,7 @@ function ListPanel(p: Props) {
         {sel.tab === 'logs' && <LogsList {...p} match={match} />}
         {sel.tab === 'ambientes' && <EnvironmentsList view={p.clientes} sel={sel} onSelect={onSelect} match={match} />}
         {sel.tab === 'qualidade' && <QualityList data={p.sonar} sel={sel} onSelect={onSelect} match={match} />}
+        {sel.tab === 'navegador' && <BrowserList onOpenChat={p.onOpenChat} match={match} />}
         {q && sel.tab !== 'projetos' && <p className="px-2 pt-3 text-xs text-text-dim">Filtrando por “{query}”</p>}
       </div>
 
@@ -323,7 +368,23 @@ function ListPanel(p: Props) {
   );
 }
 
-function ListRow({ active, onClick, avatar, busy, title, tag, tagClassName, time, preview, menu }: {
+/** Subabas das abas Agentes e Skills: as pastas desta máquina ou o hub do time. */
+function HubSubtabs({ hub, onSelect }: { hub: boolean; onSelect: (hub: boolean) => void }) {
+  const opcoes: [boolean, string, ReactNode][] = [[false, 'Minhas pastas', <Folders key="p" />], [true, 'Hub do time', <Store key="h" />]];
+  return (
+    <div className="mx-2 mb-1 flex h-8 shrink-0 items-center rounded-full bg-surface p-0.5" role="tablist">
+      {opcoes.map(([v, rotulo, icon]) => (
+        <button key={rotulo} role="tab" aria-selected={hub === v} onClick={() => hub !== v && onSelect(v)}
+          className={cn('flex h-7 flex-1 items-center justify-center gap-1.5 rounded-full text-xs font-medium transition-colors [&_svg]:size-3.5',
+            hub === v ? 'bg-surface-hover text-text shadow-sm' : 'text-text-muted hover:text-text')}>
+          {icon}{rotulo}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function ListRow({ active, onClick, avatar, busy, title, tag, tagClassName, time, preview, menu }: {
   active?: boolean; onClick: () => void; avatar: ReactNode; busy?: boolean; title: string; tag?: string; tagClassName?: string; time?: string; preview?: string; menu?: ReactNode;
 }) {
   return (
@@ -430,7 +491,7 @@ function LogsList(p: Props & { match: (...xs: (string | undefined)[]) => boolean
   );
 }
 
-function ListHeading({ children }: { children: ReactNode }) {
+export function ListHeading({ children }: { children: ReactNode }) {
   return <p className="px-2 pb-1 pt-3 text-xs font-medium text-text-dim">{children}</p>;
 }
 
@@ -545,6 +606,78 @@ function QualityList({ data, sel, onSelect, match }: {
         );
       })}
     </>
+  );
+}
+
+/** Navegador: agentes usando agora, abas abertas e favoritos. */
+function BrowserList({ onOpenChat, match }: { onOpenChat: (chatId: string) => void; match: (...xs: (string | undefined)[]) => boolean }) {
+  const estado = useBrowser();
+  if (!estado) return <div className="flex justify-center py-8"><Loader2 className="size-4 animate-spin text-text-muted" /></div>;
+  const abas = estado.abas.filter((t) => match(t.titulo, t.url));
+  const favoritos = estado.favoritos.filter((f) => match(f.titulo, f.url));
+  const ativa = estado.abas.find((t) => t.id === estado.ativa);
+  // Favorito: na aba em branco, senão numa aba nova (não troca a página que está aberta).
+  const abrir = (url: string) => void (ativa && isBlank(ativa.url) ? window.agentops.browserNavigate(ativa.id, url) : window.agentops.browserNewTab(url));
+  const usandoAba = new Map(estado.agentes.filter((a) => a.abaId !== undefined).map((a) => [a.abaId!, a.agente]));
+  return (
+    <>
+      {estado.agentes.length > 0 && <ListHeading>Usando agora</ListHeading>}
+      {estado.agentes.map((a) => (
+        <ListRow
+          key={a.id}
+          onClick={() => { if (a.abaId !== undefined) void window.agentops.browserSelectTab(a.abaId); onOpenChat(a.chatId); }}
+          avatar={<Avatar name={a.agente} size={46} live />}
+          title={agentTitle(a.agente)}
+          tag={a.leitura ? 'só leitura' : undefined}
+          preview={a.acao ? [a.acao, a.detalhe].filter(Boolean).join(' · ') : 'pode usar o navegador neste turno'}
+          menu={<MenuItem icon={<X />} danger onSelect={() => void window.agentops.browserRevoke(a.id)}>Parar o agente no navegador</MenuItem>}
+        />
+      ))}
+      <ListHeading>Abas · {abas.length}</ListHeading>
+      {!estado.abas.length && <Empty>Nenhuma aba aberta. Use o + para abrir um site e entrar com a sua conta.</Empty>}
+      {abas.map((t) => (
+        <ListRow
+          key={t.id}
+          active={t.id === estado.ativa}
+          onClick={() => void window.agentops.browserSelectTab(t.id)}
+          avatar={<TabAvatar tab={t} />}
+          busy={t.carregando}
+          title={tabTitle(t)}
+          tag={usandoAba.has(t.id) ? agentTitle(usandoAba.get(t.id)!) : t.agente ? agentTitle(t.agente) : undefined}
+          tagClassName={usandoAba.has(t.id) ? 'bg-accent/20 text-accent-text' : undefined}
+          preview={t.erro ? 'não abriu' : isBlank(t.url) ? 'Nova aba' : hostOf(t.url)}
+          menu={<>
+            {!isBlank(t.url) && !estado.favoritos.some((f) => f.url === t.url) && (
+              <MenuItem icon={<Star />} onSelect={() => void window.agentops.browserAddFavorite(t.url, t.titulo || hostOf(t.url))}>Adicionar aos favoritos</MenuItem>
+            )}
+            {!isBlank(t.url) && <MenuItem icon={<ExternalLink />} onSelect={() => void window.agentops.browserOpenExternal(t.id)}>Abrir no navegador do sistema</MenuItem>}
+            <MenuSeparator />
+            <MenuItem icon={<X />} onSelect={() => void window.agentops.browserCloseTab(t.id)}>Fechar aba</MenuItem>
+          </>}
+        />
+      ))}
+      {favoritos.length > 0 && <ListHeading>Favoritos</ListHeading>}
+      {favoritos.map((f) => (
+        <ListRow
+          key={f.url}
+          onClick={() => abrir(f.url)}
+          avatar={<span className="flex size-[46px] shrink-0 items-center justify-center rounded-full bg-surface text-base font-semibold uppercase text-text-secondary">{hostOf(f.url).slice(0, 1)}</span>}
+          title={f.titulo}
+          preview={hostOf(f.url)}
+          menu={<MenuItem icon={<Trash2 />} danger onSelect={() => void window.agentops.browserRemoveFavorite(f.url)}>Tirar dos favoritos</MenuItem>}
+        />
+      ))}
+    </>
+  );
+}
+
+function TabAvatar({ tab }: { tab: BrowserTab }) {
+  const [falhou, setFalhou] = useState(false);
+  useEffect(() => setFalhou(false), [tab.favicon]);
+  return (
+    <span className="flex size-[46px] shrink-0 items-center justify-center rounded-full bg-surface text-text-muted">
+      {tab.favicon && !falhou ? <img src={tab.favicon} alt="" onError={() => setFalhou(true)} className="size-5 rounded object-contain" /> : <Globe className="size-5" />}
+    </span>
   );
 }
 
@@ -714,7 +847,7 @@ function ConfigNotice({ error, config }: { error?: string; config: Config | null
   );
 }
 
-function Empty({ children, tone }: { children: ReactNode; tone?: 'danger' }) {
+export function Empty({ children, tone }: { children: ReactNode; tone?: 'danger' }) {
   return <div className={cn('px-2 py-3 text-sm leading-[19px]', tone === 'danger' ? 'text-danger-text' : 'text-text-muted')}>{children}</div>;
 }
 

@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
-import type { AgentFolderInfo, Chat, Config, EnvironmentView, InventoryState, LoadResult, LogsFilter, LogsHomeData, ClientsView, Project, SonarOverview, RepoStatus, Schedule, ScheduleRun, SessionInfo } from '../../shared/api';
+import type { AgentFolderInfo, Chat, Config, EnvironmentView, HubTipo, InventoryState, LoadResult, LogsFilter, LogsHomeData, ClientsView, Project, SonarOverview, RepoStatus, Schedule, ScheduleRun, SessionInfo } from '../../shared/api';
 import { ScheduleForm } from './components/ScheduleForm';
 import { Sidebar, chatSelection, type Selection } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
@@ -15,6 +15,7 @@ import { CommandPalette } from './components/CommandPalette';
 import { FirstRun, FIRST_RUN_KEY } from './components/FirstRun';
 import { LoadResultDialog, PushDialog } from './components/RepoDialogs';
 import { AddFolderDialog, ChooseFolderDialog } from './components/FolderDialogs';
+import { SupportTeamDialog } from './components/SupportTeamDialog';
 import { findItem, FoldersProvider, folderLabel, samePath } from './lib/folders';
 import { NavProvider, type NavApi } from './lib/nav';
 import { EmptyState, PillButton } from './components/EmptyState';
@@ -29,6 +30,12 @@ import { LogsSettings } from './components/logs/LogsSettings';
 import { EnvironmentDetail, EnvironmentsHome } from './components/logs/Environments';
 import { SonarHome, SonarProjectScreen } from './components/sonar/SonarView';
 import { SonarSettings } from './components/sonar/SonarSettings';
+import { BrowserPane } from './components/browser/BrowserPane';
+import { BrowserProvider } from './lib/browser';
+import { HubProvider, hubTab } from './lib/hub';
+import { tipoOfId } from '../../shared/hub';
+import { HubScreen, type HubNav } from './components/hub/HubView';
+import { HubNewProductDialog, HubPublishDialog, HubServerDialog } from './components/hub/HubDialogs';
 
 const CHECK_EVERY_MS = 5 * 60_000;
 
@@ -47,7 +54,13 @@ export function App() {
   const [addFolderOpen, setAddFolderOpen] = useState(false);
   const [repoSetupOpen, setRepoSetupOpen] = useState(false);
   const [teamOpen, setTeamOpen] = useState(false);
+  const [supportOpen, setSupportOpen] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
+  // Hub do time (subaba de Agentes e de Skills): publicar, servidor e pasta de produto nova; `hubSinal` faz o hub reler.
+  const [hubPublish, setHubPublish] = useState<{ tipo: HubTipo; arquivo?: string; produto?: string } | null>(null);
+  const [hubNewProductOpen, setHubNewProductOpen] = useState(false);
+  const [hubServerOpen, setHubServerOpen] = useState(false);
+  const [hubSinal, setHubSinal] = useState(0);
 
   const [projects, setProjects] = useState<Project[]>([]);
   const [chats, setChats] = useState<Record<string, Chat[]>>({});
@@ -438,7 +451,9 @@ export function App() {
 
   // Telas que só mostram dados são montadas de novo ao recarregar; as que têm texto digitado (formulários,
   // conversa, nova sessão) só relêem as listas, para não perder o que a pessoa escreveu.
-  const remonta = (sel.tab === 'logs' && sel.logKey !== 'config') || sel.tab === 'ambientes' || (sel.tab === 'qualidade' && sel.sonarKey !== 'config');
+  const noHub = (sel.tab === 'agentes' || sel.tab === 'skills') && !!sel.hubKey;
+  const hubTipo: HubTipo = sel.tab === 'skills' ? 'skill' : 'agente';
+  const remonta = (sel.tab === 'logs' && sel.logKey !== 'config') || sel.tab === 'ambientes' || (sel.tab === 'qualidade' && sel.sonarKey !== 'config') || noHub;
   const recarregar = async () => {
     if (recarregando) return;
     setRecarregando(true);
@@ -447,6 +462,8 @@ export function App() {
       if (sel.tab === 'logs' || sel.tab === 'ambientes') await reloadLogs(logHoras, logFiltro, sel.tab, logPeriodo);
       else if (sel.tab === 'qualidade') await reloadSonar();
       else if (sel.tab === 'agenda') setSchedules(await window.agentops.schedules());
+      else if (sel.tab === 'navegador') await window.agentops.browserGo(undefined, 'recarregar');
+      else if (noHub) { setHubSinal((n) => n + 1); await reloadConfig(); }
       else await Promise.all([reloadConfig(), reloadFolders(), reloadProjects(), reloadChats()]);
       if (remonta) setRecarga((n) => n + 1);
     } catch (err) {
@@ -480,8 +497,41 @@ export function App() {
     } catch (err) { alert(errMsg(err)); }
   };
 
+  // Conversa de um agente que está usando o navegador (projeto ou aba Agentes).
+  const openChatById = (chatId: string) => {
+    const c = [...Object.values(chats).flat(), ...agentChats].find((x) => x.id === chatId);
+    if (!c) return;
+    setHelpOpen(false);
+    setSel(chatSelection({ ...c, chatId: c.id }));
+  };
+
+  // Abre a skill instalada do hub no editor: relê a configuração (acabou de chegar) e acha pela pasta.
+  const openHubSkill = async (nome: string, pasta: string) => {
+    const c = await window.agentops.config().catch(() => null);
+    const mesmas = (c ?? config)?.skills.filter((k) => k.nome === nome) ?? [];
+    const k = mesmas.find((x) => samePath(x.origem, pasta)) ?? mesmas[0];
+    if (k) setSel({ tab: 'skills', skillFile: k.arquivo });
+    else alert(`A skill "${nome}" não apareceu nas pastas. Confira se a pasta continua na lista de pastas de agentes.`);
+  };
+  const hubNav: HubNav = {
+    // Um item ('a:') abre no hub do tipo dele; o resto fica no hub aberto, a menos que venha o tipo.
+    go: (hubKey, tipo) => setSel({ tab: hubTab(tipo ?? (hubKey.startsWith('a:') ? tipoOfId(hubKey.slice(2)) : hubTipo)), hubKey }),
+    publish: (o) => setHubPublish({ tipo: hubTipo, ...o }),
+    newProduct: () => setHubNewProductOpen(true),
+    server: () => setHubServerOpen(true),
+    installed: afterConfigChange,
+    openItem: (tipo, nome, pasta) => {
+      if (tipo === 'skill') void openHubSkill(nome, pasta);
+      else select({ tab: 'agentes', agentName: nome, agentPasta: pasta });
+    },
+  };
+
   let content;
-  if (sel.tab === 'projetos') {
+  if (sel.tab === 'navegador') {
+    content = <BrowserPane modo="aba" onOpenChat={openChatById} />;
+  } else if (noHub) {
+    content = <HubScreen key={hubTipo} tipo={hubTipo} hubKey={sel.hubKey!} config={config} nav={hubNav} />;
+  } else if (sel.tab === 'projetos') {
     if (project && chat && !sel.novo) {
       content = (
         <ChatView
@@ -493,6 +543,12 @@ export function App() {
           onChatChange={() => void reloadChats(project.id)}
           onConfigChange={afterConfigChange}
           onNewChat={() => setSel({ tab: 'projetos', projectId: project.id, novo: true })}
+          onNewPhase={async (texto) => {
+            const novo = await window.agentops.createChat(project.id, chat.alvo, chat.modelo);
+            sessionStorage.setItem(`agentops:rascunho:${novo.id}`, texto);
+            await reloadChats(project.id);
+            setSel({ tab: 'projetos', projectId: project.id, chatId: novo.id });
+          }}
         />
       );
     } else {
@@ -682,7 +738,9 @@ export function App() {
 
   return (
     <FoldersProvider value={{ folders, projects, reload: reloadFolders }}>
+    <BrowserProvider>
     <NavProvider value={nav}>
+    <HubProvider active={noHub || !!hubPublish} sinal={hubSinal}>
     <div className="flex h-full bg-frame">
       <Sidebar
         sel={sel}
@@ -698,6 +756,10 @@ export function App() {
           onRemove: (f) => void removeFolder(f),
         }}
         onAddFolder={() => setAddFolderOpen(true)}
+        onSupportTeam={() => setSupportOpen(true)}
+        onHubPublish={(tipo, arquivo) => setHubPublish({ tipo, arquivo })}
+        onHubNewProduct={() => setHubNewProductOpen(true)}
+        onHubServer={() => setHubServerOpen(true)}
         config={config}
         configError={configError}
         projects={projects}
@@ -719,6 +781,7 @@ export function App() {
         onNewSession={(projetoId) => setSel({ tab: 'projetos', projectId: projetoId, novo: true })}
         onUpdateChat={updateChat}
         onDeleteChat={deleteChat}
+        onOpenChat={openChatById}
         onDeleteAgent={async (a) => {
           const usedBy = config?.workflows.filter((w) => samePath(w.origem, a.origem) && w.passos.some((x) => x.agente === a.nome)).map((w) => w.nome) ?? [];
           const aviso = usedBy.length ? `
@@ -772,8 +835,17 @@ Os workflows ${usedBy.join(', ')} usam este agente.` : '';
             ? `Criado em ${folderLabel(folders, projects, pasta)} (sem commit):\n${criados.join('\n')}`
             : 'O time já existe nessa pasta: cacador-de-bugs, revisor-preventivo e o workflow caca-bugs.');
         }} />
+      <SupportTeamDialog open={supportOpen} onOpenChange={setSupportOpen} onDone={afterConfigChange} />
+      <HubPublishDialog open={!!hubPublish} onOpenChange={(o) => { if (!o) setHubPublish(null); }} config={config} inicial={hubPublish ?? undefined}
+        onPublished={(id) => { setHubPublish(null); setHubSinal((n) => n + 1); setHelpOpen(false); setSel({ tab: hubTab(tipoOfId(id)), hubKey: `a:${id}` }); setRecarga((n) => n + 1); }} />
+      <HubServerDialog open={hubServerOpen} onOpenChange={setHubServerOpen}
+        onSaved={() => { setHubSinal((n) => n + 1); if (noHub) setSel({ tab: hubTab(hubTipo), hubKey: 'inicio' }); setRecarga((n) => n + 1); }} />
+      <HubNewProductDialog open={hubNewProductOpen} onOpenChange={setHubNewProductOpen}
+        onCreated={(id) => { setHubSinal((n) => n + 1); setSel({ tab: hubTab(noHub ? hubTipo : 'agente'), hubKey: `p:${id}` }); }} />
     </div>
+    </HubProvider>
     </NavProvider>
+    </BrowserProvider>
     </FoldersProvider>
   );
 }

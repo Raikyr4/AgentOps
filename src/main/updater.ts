@@ -1,4 +1,5 @@
 // Atualização do próprio app pelas releases do GitHub (Raikyr4/AgentOps).
+// Sem acesso às releases (sem rede, por exemplo), a busca falha em silêncio e tenta de novo na próxima rodada.
 // Só roda no app instalado: baixa em segundo plano e instala ao reiniciar (ou ao fechar).
 // Agentes, skills e workflows não passam por aqui: chegam pelo botão "Carregar".
 
